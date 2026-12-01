@@ -46,11 +46,16 @@ export default function App() {
     earned: 0
   });
 
+  const [security, setSecurity] = useState({
+    hasPin: false,
+    lockedUntil: null,
+    pinAttempts: 0
+  });
+
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [authMode, setAuthMode] = useState('signin');
 
-  // Capture referral code from shared referral URL.
   const [signupReferralCode, setSignupReferralCode] = useState(() => {
     return (
       new URLSearchParams(window.location.search)
@@ -60,6 +65,18 @@ export default function App() {
 
   const [amount, setAmount] = useState('');
   const [pin, setPin] = useState('');
+  const [withdrawPhone, setWithdrawPhone] = useState('');
+
+  const [setupPin, setSetupPin] = useState('');
+  const [confirmSetupPin, setConfirmSetupPin] = useState('');
+
+  const [resetPassword, setResetPassword] = useState('');
+  const [newPin, setNewPin] = useState('');
+  const [confirmNewPin, setConfirmNewPin] = useState('');
+  const [showReset, setShowReset] = useState(false);
+
+  const [withdrawalReference, setWithdrawalReference] = useState('');
+  const [withdrawalStatus, setWithdrawalStatus] = useState('');
 
   const [depositPhone, setDepositPhone] = useState('');
   const [depositReference, setDepositReference] = useState('');
@@ -69,7 +86,6 @@ export default function App() {
   const [notice, setNotice] = useState('');
   const [menu, setMenu] = useState(false);
 
-  // Referral sharing link.
   const referralLink = ref.code
     ? `${window.location.origin}/?ref=${encodeURIComponent(ref.code)}`
     : '';
@@ -117,11 +133,12 @@ export default function App() {
 
   async function loadData() {
     try {
-      const [p, w, t, r] = await Promise.all([
+      const [p, w, t, r, sec] = await Promise.all([
         api('/profile'),
         api('/wallet'),
         api('/transactions'),
-        api('/referrals')
+        api('/referrals'),
+        api('/security/status')
       ]);
 
       setProfile(p.profile || {
@@ -133,6 +150,12 @@ export default function App() {
       setBalance(w.balance || 0);
       setTx(t.transactions || []);
       setRef(r);
+
+      setSecurity({
+        hasPin: Boolean(sec.hasPin),
+        lockedUntil: sec.lockedUntil || null,
+        pinAttempts: Number(sec.pinAttempts || 0)
+      });
 
     } catch (error) {
       setNotice(error.message);
@@ -161,7 +184,7 @@ export default function App() {
         if (error) throw error;
 
         setNotice(
-          'Account created. Check your email to verify your address, then sign in.'
+          'Account created. Verify your email, then sign in to create your PIN.'
         );
 
       } else {
@@ -181,6 +204,94 @@ export default function App() {
     }
   }
 
+  // CREATE FIRST PIN
+  async function createPin(e) {
+    e.preventDefault();
+
+    if (!/^\d{4}$/.test(setupPin)) {
+      setNotice('Your PIN must contain exactly 4 digits.');
+      return;
+    }
+
+    if (setupPin !== confirmSetupPin) {
+      setNotice('PIN entries do not match.');
+      return;
+    }
+
+    setBusy(true);
+    setNotice('');
+
+    try {
+      await api('/security/pin/setup', {
+        method: 'POST',
+        body: JSON.stringify({
+          pin: setupPin,
+          confirmPin: confirmSetupPin
+        })
+      });
+
+      setSetupPin('');
+      setConfirmSetupPin('');
+
+      await loadData();
+      setNotice('Your PIN has been created successfully.');
+
+    } catch (error) {
+      setNotice(error.message);
+
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // RESET PIN USING ACCOUNT PASSWORD
+  async function changePin(e) {
+    e.preventDefault();
+
+    if (!resetPassword) {
+      setNotice('Enter your account password.');
+      return;
+    }
+
+    if (!/^\d{4}$/.test(newPin)) {
+      setNotice('Your new PIN must contain exactly 4 digits.');
+      return;
+    }
+
+    if (newPin !== confirmNewPin) {
+      setNotice('Your new PIN entries do not match.');
+      return;
+    }
+
+    setBusy(true);
+    setNotice('');
+
+    try {
+      await api('/security/pin/reset', {
+        method: 'POST',
+        body: JSON.stringify({
+          password: resetPassword,
+          pin: newPin,
+          confirmPin: confirmNewPin
+        })
+      });
+
+      setResetPassword('');
+      setNewPin('');
+      setConfirmNewPin('');
+      setShowReset(false);
+
+      await loadData();
+      setNotice('Your PIN has been reset successfully.');
+
+    } catch (error) {
+      setNotice(error.message);
+
+    } finally {
+      setBusy(false);
+    }
+  }
+
   // COPY REFERRAL LINK
   async function copyReferralLink() {
     if (!referralLink) {
@@ -191,7 +302,6 @@ export default function App() {
     try {
       await navigator.clipboard.writeText(referralLink);
       setNotice('Referral link copied. Share it with your friends!');
-
     } catch {
       setNotice('Could not copy automatically. Please copy the link manually.');
     }
@@ -265,9 +375,7 @@ export default function App() {
     }
 
     if (depositReference) {
-      setNotice(
-        'Please check your existing deposit before starting another.'
-      );
+      setNotice('Please check your existing deposit before starting another.');
       return;
     }
 
@@ -298,7 +406,7 @@ export default function App() {
     }
   }
 
-  // CHECK PAYMENT STATUS
+  // CHECK DEPOSIT STATUS
   async function checkDepositStatus() {
     if (!depositReference) {
       setNotice('No pending deposit found.');
@@ -314,10 +422,8 @@ export default function App() {
 
       if (result.status === 'success') {
         setNotice('Payment successful! Your wallet has been credited.');
-
         setDepositReference('');
         setAmount('');
-
         await loadData();
 
       } else if (
@@ -341,20 +447,99 @@ export default function App() {
     }
   }
 
-  // WITHDRAWAL PLACEHOLDER
+  // REQUEST M-PESA WITHDRAWAL
   async function requestWithdrawal() {
+    const withdrawalAmount = Number(amount);
+
     if (
-      !Number.isFinite(Number(amount)) ||
-      Number(amount) <= 0 ||
-      pin.length < 4
+      !Number.isSafeInteger(withdrawalAmount) ||
+      withdrawalAmount < 1
     ) {
-      setNotice('Enter a valid amount and authorization PIN.');
+      setNotice('Enter a valid whole-number withdrawal amount.');
       return;
     }
 
-    setNotice(
-      'Withdrawal payout is not enabled yet. No money was transferred.'
-    );
+    if (!/^(\+?254|0)[17]\d{8}$/.test(
+      withdrawPhone.replace(/[\s()-]/g, '')
+    )) {
+      setNotice('Enter a valid Kenyan M-PESA phone number.');
+      return;
+    }
+
+    if (!/^\d{4}$/.test(pin)) {
+      setNotice('Enter your 4-digit PIN.');
+      return;
+    }
+
+    setBusy(true);
+    setNotice('');
+
+    try {
+      const result = await api('/withdrawals', {
+        method: 'POST',
+        body: JSON.stringify({
+          amount: withdrawalAmount,
+          phone: withdrawPhone,
+          pin
+        })
+      });
+
+      setWithdrawalReference(result.reference);
+      setWithdrawalStatus(result.status);
+      setPin('');
+      setAmount('');
+
+      setNotice(result.message || 'Withdrawal submitted.');
+
+      await loadData();
+
+    } catch (error) {
+      setNotice(error.message);
+      setPin('');
+      await loadData();
+
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // CHECK WITHDRAWAL STATUS
+  async function checkWithdrawalStatus() {
+    if (!withdrawalReference) return;
+
+    setBusy(true);
+
+    try {
+      const result = await api(
+        '/withdrawals/' + encodeURIComponent(withdrawalReference)
+      );
+
+      const withdrawal = result.withdrawal;
+
+      setWithdrawalStatus(withdrawal.status);
+
+      if (withdrawal.status === 'success') {
+        setNotice('Withdrawal successful. Paystack has confirmed the payout.');
+      } else if (withdrawal.status === 'failed') {
+        setNotice(
+          'Withdrawal failed. The reserved amount has been returned to your wallet.'
+        );
+      } else if (withdrawal.status === 'review') {
+        setNotice(
+          'Your withdrawal is under review. The reserved amount has not been released.'
+        );
+      } else {
+        setNotice('Your withdrawal is still processing.');
+      }
+
+      await loadData();
+
+    } catch (error) {
+      setNotice(error.message);
+
+    } finally {
+      setBusy(false);
+    }
   }
 
   // SIGN OUT
@@ -380,13 +565,9 @@ export default function App() {
               : 'Welcome back'}
           </h1>
 
-          <p className="muted">
-            Your money. Your growth.
-          </p>
+          <p className="muted">Your money. Your growth.</p>
 
-          {notice && (
-            <div className="notice">{notice}</div>
-          )}
+          {notice && <div className="notice">{notice}</div>}
 
           <form onSubmit={authenticate}>
             <label>Email address</label>
@@ -417,9 +598,7 @@ export default function App() {
                 <input
                   value={signupReferralCode}
                   onChange={e =>
-                    setSignupReferralCode(
-                      e.target.value.toUpperCase().trim()
-                    )
+                    setSignupReferralCode(e.target.value.toUpperCase().trim())
                   }
                   placeholder="Enter referral code"
                 />
@@ -448,9 +627,7 @@ export default function App() {
 
             <button
               onClick={() => {
-                setAuthMode(
-                  authMode === 'signup' ? 'signin' : 'signup'
-                );
+                setAuthMode(authMode === 'signup' ? 'signin' : 'signup');
                 setNotice('');
               }}
             >
@@ -522,10 +699,7 @@ export default function App() {
             <Menu />
           </button>
 
-          <span>
-            Wallet / <b>{page}</b>
-          </span>
-
+          <span>Wallet / <b>{page}</b></span>
           <Bell size={19} />
         </header>
 
@@ -534,14 +708,8 @@ export default function App() {
           <div className="welcome">
             <div>
               <small>ZAWADIPAY WALLET</small>
-
-              <h1>
-                {page === 'Dashboard' ? 'Welcome back' : page}
-              </h1>
-
-              <p className="muted">
-                Manage your wallet securely.
-              </p>
+              <h1>{page === 'Dashboard' ? 'Welcome back' : page}</h1>
+              <p className="muted">Manage your wallet securely.</p>
             </div>
 
             <span className="tag">● Live account</span>
@@ -552,6 +720,53 @@ export default function App() {
               {notice}
               <button onClick={() => setNotice('')}>×</button>
             </div>
+          )}
+
+          {/* FIRST LOGIN PIN SETUP */}
+          {!security.hasPin && (
+            <section className="panel form">
+              <h2>Create your PIN</h2>
+
+              <p className="muted">
+                Create a four-digit PIN. You will need it whenever you withdraw money.
+              </p>
+
+              <form onSubmit={createPin}>
+                <label>New PIN</label>
+
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength="4"
+                  required
+                  value={setupPin}
+                  onChange={e =>
+                    setSetupPin(e.target.value.replace(/\D/g, '').slice(0, 4))
+                  }
+                  placeholder="Enter 4 digits"
+                />
+
+                <label>Confirm PIN</label>
+
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength="4"
+                  required
+                  value={confirmSetupPin}
+                  onChange={e =>
+                    setConfirmSetupPin(
+                      e.target.value.replace(/\D/g, '').slice(0, 4)
+                    )
+                  }
+                  placeholder="Re-enter your PIN"
+                />
+
+                <button className="primary full" disabled={busy}>
+                  {busy ? 'Saving PIN…' : 'Create PIN'}
+                </button>
+              </form>
+            </section>
           )}
 
           {/* DASHBOARD */}
@@ -610,14 +825,10 @@ export default function App() {
                   </button>
                 </div>
 
-                {tx.slice(0, 5).map(t => (
-                  <Tx key={t.id} t={t} />
-                ))}
+                {tx.slice(0, 5).map(t => <Tx key={t.id} t={t} />)}
 
                 {!tx.length && (
-                  <p className="muted">
-                    Your transactions will appear here.
-                  </p>
+                  <p className="muted">Your transactions will appear here.</p>
                 )}
               </section>
             </>
@@ -639,10 +850,7 @@ export default function App() {
                   required
                   value={profile.full_name || ''}
                   onChange={e =>
-                    setProfile({
-                      ...profile,
-                      full_name: e.target.value
-                    })
+                    setProfile({ ...profile, full_name: e.target.value })
                   }
                 />
 
@@ -651,10 +859,7 @@ export default function App() {
                 <input
                   value={profile.phone || ''}
                   onChange={e =>
-                    setProfile({
-                      ...profile,
-                      phone: e.target.value
-                    })
+                    setProfile({ ...profile, phone: e.target.value })
                   }
                   placeholder="+254…"
                 />
@@ -664,10 +869,7 @@ export default function App() {
                 <textarea
                   value={profile.address || ''}
                   onChange={e =>
-                    setProfile({
-                      ...profile,
-                      address: e.target.value
-                    })
+                    setProfile({ ...profile, address: e.target.value })
                   }
                 />
 
@@ -684,8 +886,7 @@ export default function App() {
               <h2>Deposit funds</h2>
 
               <p className="muted">
-                Deposit directly from your M-PESA account.
-                Minimum deposit KSh 50.
+                Deposit directly from your M-PESA account. Minimum deposit KSh 50.
               </p>
 
               {!depositReference ? (
@@ -749,11 +950,9 @@ export default function App() {
                   <button
                     className="secondary full"
                     disabled={busy}
-                    onClick={() => {
-                      setNotice(
-                        'Please check the existing payment before starting another deposit.'
-                      );
-                    }}
+                    onClick={() => setNotice(
+                      'Please check the existing payment before starting another deposit.'
+                    )}
                   >
                     Keep current deposit
                   </button>
@@ -764,38 +963,158 @@ export default function App() {
 
           {/* WITHDRAWALS */}
           {page === 'Withdraw' && (
-            <section className="panel form">
-              <h2>Withdraw funds</h2>
+            <>
+              {!security.hasPin ? (
+                <section className="panel">
+                  <h2>PIN required</h2>
+                  <p className="muted">
+                    Create your PIN above before withdrawing.
+                  </p>
+                </section>
+              ) : (
+                <section className="panel form">
+                  <h2>Withdraw funds</h2>
 
-              <p className="muted">
-                Available balance: {fmt(balance)}
-              </p>
+                  <p className="muted">
+                    Available balance: {fmt(balance)}
+                  </p>
 
-              <label>Amount (KES)</label>
+                  {security.lockedUntil &&
+                    new Date(security.lockedUntil) > new Date() && (
+                      <div className="notice">
+                        Your PIN is locked until{' '}
+                        {new Date(security.lockedUntil).toLocaleString()}.
+                        Reset your PIN using your account password.
+                      </div>
+                    )}
 
-              <input
-                type="number"
-                min="1"
-                value={amount}
-                onChange={e => setAmount(e.target.value)}
-              />
+                  <label>Amount (KES)</label>
 
-              <label>Authorization PIN</label>
+                  <input
+                    type="number"
+                    min="1"
+                    step="1"
+                    value={amount}
+                    onChange={e => setAmount(e.target.value)}
+                    placeholder="Enter amount"
+                    disabled={busy}
+                  />
 
-              <input
-                type="password"
-                maxLength="6"
-                value={pin}
-                onChange={e =>
-                  setPin(e.target.value.replace(/\D/g, ''))
-                }
-                placeholder="PIN"
-              />
+                  <label>M-PESA phone number</label>
 
-              <button className="primary full" onClick={requestWithdrawal}>
-                Request withdrawal
-              </button>
-            </section>
+                  <input
+                    type="tel"
+                    value={withdrawPhone}
+                    onChange={e => setWithdrawPhone(e.target.value)}
+                    placeholder="0712345678"
+                    disabled={busy}
+                  />
+
+                  <label>PIN</label>
+
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    maxLength="4"
+                    value={pin}
+                    onChange={e =>
+                      setPin(e.target.value.replace(/\D/g, '').slice(0, 4))
+                    }
+                    placeholder="Enter your 4-digit PIN"
+                    disabled={busy}
+                  />
+
+                  <button
+                    className="primary full"
+                    onClick={requestWithdrawal}
+                    disabled={busy}
+                  >
+                    {busy ? 'Submitting…' : 'Request M-PESA withdrawal'}
+                  </button>
+
+                  {withdrawalReference && (
+                    <div className="notice">
+                      <b>Withdrawal status: {withdrawalStatus}</b>
+                      <br />
+                      Reference: {withdrawalReference}
+
+                      <button
+                        className="secondary full"
+                        onClick={checkWithdrawalStatus}
+                        disabled={busy}
+                      >
+                        {busy ? 'Checking…' : 'Check withdrawal status'}
+                      </button>
+                    </div>
+                  )}
+
+                  <button
+                    className="link"
+                    type="button"
+                    onClick={() => {
+                      setShowReset(!showReset);
+                      setNotice('');
+                    }}
+                  >
+                    Forgot or locked your PIN? Reset PIN
+                  </button>
+
+                  {showReset && (
+                    <form onSubmit={changePin}>
+                      <h3>Reset your PIN</h3>
+
+                      <p className="muted">
+                        Verify your ZawadiPay account using your account password.
+                      </p>
+
+                      <label>Account password</label>
+
+                      <input
+                        type="password"
+                        required
+                        value={resetPassword}
+                        onChange={e => setResetPassword(e.target.value)}
+                        placeholder="Your account password"
+                      />
+
+                      <label>New 4-digit PIN</label>
+
+                      <input
+                        type="password"
+                        inputMode="numeric"
+                        maxLength="4"
+                        required
+                        value={newPin}
+                        onChange={e =>
+                          setNewPin(e.target.value.replace(/\D/g, '').slice(0, 4))
+                        }
+                        placeholder="New PIN"
+                      />
+
+                      <label>Confirm new PIN</label>
+
+                      <input
+                        type="password"
+                        inputMode="numeric"
+                        maxLength="4"
+                        required
+                        value={confirmNewPin}
+                        onChange={e =>
+                          setConfirmNewPin(
+                            e.target.value.replace(/\D/g, '').slice(0, 4)
+                          )
+                        }
+                        placeholder="Confirm new PIN"
+                      />
+
+                      <button className="primary full" disabled={busy}>
+                        {busy ? 'Resetting…' : 'Verify password and reset PIN'}
+                      </button>
+                    </form>
+                  )}
+                </section>
+              )}
+            </>
           )}
 
           {/* REFERRALS */}
@@ -817,10 +1136,7 @@ export default function App() {
 
               <label>Your referral code</label>
 
-              <input
-                readOnly
-                value={ref.code || 'Loading…'}
-              />
+              <input readOnly value={ref.code || 'Loading…'} />
 
               <label>Your referral link</label>
 
@@ -850,9 +1166,9 @@ export default function App() {
               </button>
 
               <p className="muted">
-                Invite friends to ZawadiPay. You earn KSh 100
-                when a referred user makes their first successful
-                deposit of at least KSh 50 and qualifies.
+                Invite friends to ZawadiPay. You earn KSh 100 when a referred
+                user makes their first successful deposit of at least KSh 50
+                and qualifies.
               </p>
 
               <p className="muted">
@@ -867,9 +1183,7 @@ export default function App() {
             <section className="panel">
               <h2>Transaction history</h2>
 
-              {tx.map(t => (
-                <Tx key={t.id} t={t} />
-              ))}
+              {tx.map(t => <Tx key={t.id} t={t} />)}
 
               {!tx.length && (
                 <p className="muted">No transactions yet.</p>
@@ -887,7 +1201,6 @@ export default function App() {
   );
 }
 
-// TRANSACTION ROW
 function Tx({ t }) {
   return (
     <div className="tx">
