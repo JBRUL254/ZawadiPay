@@ -5,7 +5,7 @@ import {
   Wallet, Home, ArrowDownToLine, ArrowUpFromLine, Gift,
   History, UserRound, LogOut, Eye, EyeOff, Plus,
   Smartphone, CreditCard, FileText, Send, ChevronRight,
-  Menu, X, Bell, ShieldCheck
+  Menu, X, Bell, ShieldCheck, Copy, Share2
 } from 'lucide-react';
 
 const supabase = createClient(
@@ -50,10 +50,17 @@ export default function App() {
   const [password, setPassword] = useState('');
   const [authMode, setAuthMode] = useState('signin');
 
+  // Capture referral code from shared referral URL.
+  const [signupReferralCode, setSignupReferralCode] = useState(() => {
+    return (
+      new URLSearchParams(window.location.search)
+        .get('ref')?.trim().toUpperCase() || ''
+    );
+  });
+
   const [amount, setAmount] = useState('');
   const [pin, setPin] = useState('');
 
-  // Paystack deposit states
   const [depositPhone, setDepositPhone] = useState('');
   const [depositReference, setDepositReference] = useState('');
 
@@ -61,6 +68,11 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [menu, setMenu] = useState(false);
+
+  // Referral sharing link.
+  const referralLink = ref.code
+    ? `${window.location.origin}/?ref=${encodeURIComponent(ref.code)}`
+    : '';
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => {
@@ -112,13 +124,11 @@ export default function App() {
         api('/referrals')
       ]);
 
-      setProfile(
-        p.profile || {
-          full_name: '',
-          phone: '',
-          address: ''
-        }
-      );
+      setProfile(p.profile || {
+        full_name: '',
+        phone: '',
+        address: ''
+      });
 
       setBalance(w.balance || 0);
       setTx(t.transactions || []);
@@ -129,10 +139,7 @@ export default function App() {
     }
   }
 
-  // =====================================
   // SIGN IN / SIGN UP
-  // =====================================
-
   async function authenticate(e) {
     e.preventDefault();
     setBusy(true);
@@ -144,7 +151,10 @@ export default function App() {
           email,
           password,
           options: {
-            emailRedirectTo: window.location.origin
+            emailRedirectTo: window.location.origin,
+            data: {
+              referral_code: signupReferralCode || null
+            }
           }
         });
 
@@ -171,10 +181,46 @@ export default function App() {
     }
   }
 
-  // =====================================
-  // SAVE PROFILE
-  // =====================================
+  // COPY REFERRAL LINK
+  async function copyReferralLink() {
+    if (!referralLink) {
+      setNotice('Your referral link is not available yet.');
+      return;
+    }
 
+    try {
+      await navigator.clipboard.writeText(referralLink);
+      setNotice('Referral link copied. Share it with your friends!');
+
+    } catch {
+      setNotice('Could not copy automatically. Please copy the link manually.');
+    }
+  }
+
+  // SHARE REFERRAL LINK
+  async function shareReferralLink() {
+    if (!referralLink) return;
+
+    const shareData = {
+      title: 'Join ZawadiPay',
+      text: 'Join ZawadiPay using my referral link. You can earn rewards when you qualify!',
+      url: referralLink
+    };
+
+    try {
+      if (navigator.share) {
+        await navigator.share(shareData);
+      } else {
+        await copyReferralLink();
+      }
+    } catch (error) {
+      if (error.name !== 'AbortError') {
+        setNotice('Unable to share referral link.');
+      }
+    }
+  }
+
+  // SAVE PROFILE
   async function saveProfile(e) {
     e.preventDefault();
     setBusy(true);
@@ -195,15 +241,11 @@ export default function App() {
     }
   }
 
-  // =====================================
   // PAYSTACK M-PESA DEPOSIT
-  // =====================================
-
   async function requestDeposit() {
     const depositAmount = Number(amount);
     const cleanPhone = depositPhone.replace(/[\s()-]/g, '');
 
-    // Minimum KSh 50, maximum KSh 100,000.
     if (
       !Number.isSafeInteger(depositAmount) ||
       depositAmount < 50 ||
@@ -215,7 +257,6 @@ export default function App() {
       return;
     }
 
-    // Accept Kenyan 07, 01, 254 and +254 formats.
     if (!/^(\+?254|0)[17]\d{8}$/.test(cleanPhone)) {
       setNotice(
         'Enter a valid Kenyan M-PESA number, e.g. 0712345678 or 0112345678.'
@@ -225,7 +266,7 @@ export default function App() {
 
     if (depositReference) {
       setNotice(
-        'Please check or finish your existing deposit before starting another.'
+        'Please check your existing deposit before starting another.'
       );
       return;
     }
@@ -257,10 +298,7 @@ export default function App() {
     }
   }
 
-  // =====================================
   // CHECK PAYMENT STATUS
-  // =====================================
-
   async function checkDepositStatus() {
     if (!depositReference) {
       setNotice('No pending deposit found.');
@@ -275,9 +313,7 @@ export default function App() {
       );
 
       if (result.status === 'success') {
-        setNotice(
-          'Payment successful! Your wallet has been credited.'
-        );
+        setNotice('Payment successful! Your wallet has been credited.');
 
         setDepositReference('');
         setAmount('');
@@ -288,10 +324,7 @@ export default function App() {
         result.status === 'failed' ||
         result.status === 'abandoned'
       ) {
-        setNotice(
-          'Payment failed or expired. You can start a new deposit.'
-        );
-
+        setNotice('Payment failed or expired. You can start a new deposit.');
         setDepositReference('');
 
       } else {
@@ -308,19 +341,14 @@ export default function App() {
     }
   }
 
-  // =====================================
   // WITHDRAWAL PLACEHOLDER
-  // =====================================
-
   async function requestWithdrawal() {
     if (
       !Number.isFinite(Number(amount)) ||
       Number(amount) <= 0 ||
       pin.length < 4
     ) {
-      setNotice(
-        'Enter a valid amount and authorization PIN.'
-      );
+      setNotice('Enter a valid amount and authorization PIN.');
       return;
     }
 
@@ -329,19 +357,13 @@ export default function App() {
     );
   }
 
-  // =====================================
   // SIGN OUT
-  // =====================================
-
   async function signout() {
     await supabase.auth.signOut();
     setSession(null);
   }
 
-  // =====================================
   // AUTHENTICATION SCREEN
-  // =====================================
-
   if (!session) {
     return (
       <div className="auth-wrap">
@@ -363,9 +385,7 @@ export default function App() {
           </p>
 
           {notice && (
-            <div className="notice">
-              {notice}
-            </div>
+            <div className="notice">{notice}</div>
           )}
 
           <form onSubmit={authenticate}>
@@ -390,10 +410,29 @@ export default function App() {
               placeholder="At least 8 characters"
             />
 
-            <button
-              className="primary full"
-              disabled={busy}
-            >
+            {authMode === 'signup' && (
+              <>
+                <label>Referral code (optional)</label>
+
+                <input
+                  value={signupReferralCode}
+                  onChange={e =>
+                    setSignupReferralCode(
+                      e.target.value.toUpperCase().trim()
+                    )
+                  }
+                  placeholder="Enter referral code"
+                />
+
+                {signupReferralCode && (
+                  <small className="muted">
+                    Referral code applied: {signupReferralCode}
+                  </small>
+                )}
+              </>
+            )}
+
+            <button className="primary full" disabled={busy}>
               {busy
                 ? 'Please wait…'
                 : authMode === 'signup'
@@ -410,16 +449,12 @@ export default function App() {
             <button
               onClick={() => {
                 setAuthMode(
-                  authMode === 'signup'
-                    ? 'signin'
-                    : 'signup'
+                  authMode === 'signup' ? 'signin' : 'signup'
                 );
                 setNotice('');
               }}
             >
-              {authMode === 'signup'
-                ? 'Sign in'
-                : 'Create account'}
+              {authMode === 'signup' ? 'Sign in' : 'Create account'}
             </button>
           </p>
 
@@ -432,10 +467,7 @@ export default function App() {
     );
   }
 
-  // =====================================
   // MAIN APPLICATION
-  // =====================================
-
   return (
     <div className="layout">
 
@@ -445,17 +477,12 @@ export default function App() {
           <span className="brand-mark">Z</span>
           Zawadi<span className="brand-pay">Pay</span>
 
-          <button
-            className="close"
-            onClick={() => setMenu(false)}
-          >
+          <button className="close" onClick={() => setMenu(false)}>
             <X />
           </button>
         </div>
 
-        <small className="side-label">
-          YOUR WALLET
-        </small>
+        <small className="side-label">YOUR WALLET</small>
 
         {nav.map(([name, Icon]) => (
           <button
@@ -485,19 +512,13 @@ export default function App() {
       </aside>
 
       {menu && (
-        <div
-          className="scrim"
-          onClick={() => setMenu(false)}
-        />
+        <div className="scrim" onClick={() => setMenu(false)} />
       )}
 
       <main className="main">
 
         <header>
-          <button
-            className="hamb"
-            onClick={() => setMenu(true)}
-          >
+          <button className="hamb" onClick={() => setMenu(true)}>
             <Menu />
           </button>
 
@@ -515,9 +536,7 @@ export default function App() {
               <small>ZAWADIPAY WALLET</small>
 
               <h1>
-                {page === 'Dashboard'
-                  ? 'Welcome back'
-                  : page}
+                {page === 'Dashboard' ? 'Welcome back' : page}
               </h1>
 
               <p className="muted">
@@ -525,36 +544,27 @@ export default function App() {
               </p>
             </div>
 
-            <span className="tag">
-              ● Live account
-            </span>
+            <span className="tag">● Live account</span>
           </div>
 
           {notice && (
             <div className="notice">
               {notice}
-
-              <button onClick={() => setNotice('')}>
-                ×
-              </button>
+              <button onClick={() => setNotice('')}>×</button>
             </div>
           )}
 
           {/* DASHBOARD */}
-
           {page === 'Dashboard' && (
             <>
               <section className="hero">
-
                 <small>WALLET BALANCE (KES)</small>
 
                 <div className="balance">
                   {show ? fmt(balance) : '••••••'}
 
                   <button onClick={() => setShow(!show)}>
-                    {show
-                      ? <Eye size={18} />
-                      : <EyeOff size={18} />}
+                    {show ? <Eye size={18} /> : <EyeOff size={18} />}
                   </button>
                 </div>
 
@@ -566,7 +576,6 @@ export default function App() {
                     Deposit
                   </button>
                 </div>
-
               </section>
 
               <section className="panel">
@@ -581,13 +590,8 @@ export default function App() {
                     [FileText, 'Statement', 'Transactions'],
                     [History, 'Transactions', 'Transactions']
                   ].map(([Icon, name, target]) => (
-                    <button
-                      onClick={() => setPage(target)}
-                      key={name}
-                    >
-                      <span>
-                        <Icon />
-                      </span>
+                    <button onClick={() => setPage(target)} key={name}>
+                      <span><Icon /></span>
                       {name}
                     </button>
                   ))}
@@ -595,7 +599,6 @@ export default function App() {
               </section>
 
               <section className="panel">
-
                 <div className="head">
                   <h2>Recent transactions</h2>
 
@@ -616,16 +619,13 @@ export default function App() {
                     Your transactions will appear here.
                   </p>
                 )}
-
               </section>
             </>
           )}
 
           {/* PROFILE */}
-
           {page === 'My profile' && (
             <section className="panel form">
-
               <h2>Profile details</h2>
 
               <p className="muted">
@@ -633,7 +633,6 @@ export default function App() {
               </p>
 
               <form onSubmit={saveProfile}>
-
                 <label>Full name</label>
 
                 <input
@@ -672,22 +671,16 @@ export default function App() {
                   }
                 />
 
-                <button
-                  className="primary full"
-                  disabled={busy}
-                >
+                <button className="primary full" disabled={busy}>
                   Save profile
                 </button>
-
               </form>
             </section>
           )}
 
           {/* DEPOSIT */}
-
           {page === 'Deposit' && (
             <section className="panel form">
-
               <h2>Deposit funds</h2>
 
               <p className="muted">
@@ -731,10 +724,7 @@ export default function App() {
                     onClick={requestDeposit}
                     disabled={busy}
                   >
-                    {busy
-                      ? 'Processing…'
-                      : 'Pay with M-PESA'}
-
+                    {busy ? 'Processing…' : 'Pay with M-PESA'}
                     <ChevronRight />
                   </button>
                 </>
@@ -753,9 +743,7 @@ export default function App() {
                     onClick={checkDepositStatus}
                     disabled={busy}
                   >
-                    {busy
-                      ? 'Checking…'
-                      : 'Check payment status'}
+                    {busy ? 'Checking…' : 'Check payment status'}
                   </button>
 
                   <button
@@ -771,15 +759,12 @@ export default function App() {
                   </button>
                 </>
               )}
-
             </section>
           )}
 
           {/* WITHDRAWALS */}
-
           {page === 'Withdraw' && (
             <section className="panel form">
-
               <h2>Withdraw funds</h2>
 
               <p className="muted">
@@ -807,25 +792,18 @@ export default function App() {
                 placeholder="PIN"
               />
 
-              <button
-                className="primary full"
-                onClick={requestWithdrawal}
-              >
+              <button className="primary full" onClick={requestWithdrawal}>
                 Request withdrawal
               </button>
-
             </section>
           )}
 
           {/* REFERRALS */}
-
           {page === 'Referrals' && (
             <section className="panel form">
-
               <h2>Referral rewards</h2>
 
               <div className="stats">
-
                 <div>
                   <small>Qualified referrals</small>
                   <b>{ref.count || 0} / 10</b>
@@ -835,7 +813,6 @@ export default function App() {
                   <small>Referral rewards</small>
                   <b>{fmt(ref.earned || 0)}</b>
                 </div>
-
               </div>
 
               <label>Your referral code</label>
@@ -845,20 +822,49 @@ export default function App() {
                 value={ref.code || 'Loading…'}
               />
 
+              <label>Your referral link</label>
+
+              <input
+                readOnly
+                value={referralLink || 'Loading referral link…'}
+              />
+
+              <button
+                type="button"
+                className="primary full"
+                onClick={copyReferralLink}
+                disabled={!referralLink}
+              >
+                <Copy size={17} />
+                Copy referral link
+              </button>
+
+              <button
+                type="button"
+                className="secondary full"
+                onClick={shareReferralLink}
+                disabled={!referralLink}
+              >
+                <Share2 size={17} />
+                Share referral link
+              </button>
+
               <p className="muted">
-                KSh 100 per qualifying referral. Rewards are
-                subject to eligibility checks and become
-                withdrawable after 10 qualified referrals.
+                Invite friends to ZawadiPay. You earn KSh 100
+                when a referred user makes their first successful
+                deposit of at least KSh 50 and qualifies.
               </p>
 
+              <p className="muted">
+                Each invited user can qualify only once.
+                Self-referrals and duplicate rewards are not allowed.
+              </p>
             </section>
           )}
 
           {/* TRANSACTIONS */}
-
           {page === 'Transactions' && (
             <section className="panel">
-
               <h2>Transaction history</h2>
 
               {tx.map(t => (
@@ -866,11 +872,8 @@ export default function App() {
               ))}
 
               {!tx.length && (
-                <p className="muted">
-                  No transactions yet.
-                </p>
+                <p className="muted">No transactions yet.</p>
               )}
-
             </section>
           )}
 
@@ -884,32 +887,22 @@ export default function App() {
   );
 }
 
-// =====================================
 // TRANSACTION ROW
-// =====================================
-
 function Tx({ t }) {
   return (
     <div className="tx">
-
       <span className="tx-icon">
         <History size={17} />
       </span>
 
       <div>
-        <b>
-          {t.type || t.entry_type || 'Transaction'}
-        </b>
-
-        <small>
-          {new Date(t.created_at).toLocaleString()}
-        </small>
+        <b>{t.type || t.entry_type || 'Transaction'}</b>
+        <small>{new Date(t.created_at).toLocaleString()}</small>
       </div>
 
       <strong>
         {fmt(t.amount_kes || t.amount || 0)}
       </strong>
-
     </div>
   );
 }
