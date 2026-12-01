@@ -39,6 +39,7 @@ export default function App() {
 
   const [balance, setBalance] = useState(0);
   const [tx, setTx] = useState([]);
+
   const [ref, setRef] = useState({
     code: '',
     count: 0,
@@ -122,10 +123,15 @@ export default function App() {
       setBalance(w.balance || 0);
       setTx(t.transactions || []);
       setRef(r);
+
     } catch (error) {
       setNotice(error.message);
     }
   }
+
+  // =====================================
+  // SIGN IN / SIGN UP
+  // =====================================
 
   async function authenticate(e) {
     e.preventDefault();
@@ -147,6 +153,7 @@ export default function App() {
         setNotice(
           'Account created. Check your email to verify your address, then sign in.'
         );
+
       } else {
         const { error } = await supabase.auth.signInWithPassword({
           email,
@@ -155,12 +162,18 @@ export default function App() {
 
         if (error) throw error;
       }
+
     } catch (error) {
       setNotice(error.message);
+
     } finally {
       setBusy(false);
     }
   }
+
+  // =====================================
+  // SAVE PROFILE
+  // =====================================
 
   async function saveProfile(e) {
     e.preventDefault();
@@ -173,29 +186,47 @@ export default function App() {
       });
 
       setNotice('Profile saved.');
+
     } catch (error) {
       setNotice(error.message);
+
     } finally {
       setBusy(false);
     }
   }
 
+  // =====================================
   // PAYSTACK M-PESA DEPOSIT
+  // =====================================
+
   async function requestDeposit() {
     const depositAmount = Number(amount);
-    const cleanPhone = depositPhone.replace(/[\s-]/g, '');
+    const cleanPhone = depositPhone.replace(/[\s()-]/g, '');
 
+    // Minimum KSh 50, maximum KSh 100,000.
     if (
-      !Number.isInteger(depositAmount) ||
+      !Number.isSafeInteger(depositAmount) ||
       depositAmount < 50 ||
       depositAmount > 100000
     ) {
-      setNotice('Enter a whole-number amount between KSh 50 and KSh 100,000.');
+      setNotice(
+        'Minimum deposit is KSh 50. Maximum deposit is KSh 100,000. Enter a whole number.'
+      );
       return;
     }
 
-    if (!/^(\+?254|0)7\d{8}$/.test(cleanPhone)) {
-      setNotice('Enter a valid Kenyan M-PESA number, e.g. 0712345678.');
+    // Accept Kenyan 07, 01, 254 and +254 formats.
+    if (!/^(\+?254|0)[17]\d{8}$/.test(cleanPhone)) {
+      setNotice(
+        'Enter a valid Kenyan M-PESA number, e.g. 0712345678 or 0112345678.'
+      );
+      return;
+    }
+
+    if (depositReference) {
+      setNotice(
+        'Please check or finish your existing deposit before starting another.'
+      );
       return;
     }
 
@@ -217,14 +248,19 @@ export default function App() {
         result.message ||
         'Payment request sent. Check your phone for the M-PESA prompt.'
       );
+
     } catch (error) {
       setNotice(error.message);
+
     } finally {
       setBusy(false);
     }
   }
 
-  // VERIFY PAYMENT STATUS
+  // =====================================
+  // CHECK PAYMENT STATUS
+  // =====================================
+
   async function checkDepositStatus() {
     if (!depositReference) {
       setNotice('No pending deposit found.');
@@ -239,30 +275,52 @@ export default function App() {
       );
 
       if (result.status === 'success') {
-        setNotice('Payment successful! Your wallet has been credited.');
+        setNotice(
+          'Payment successful! Your wallet has been credited.'
+        );
 
         setDepositReference('');
         setAmount('');
 
         await loadData();
-      } else if (result.status === 'failed') {
-        setNotice('Payment failed. Please try again.');
+
+      } else if (
+        result.status === 'failed' ||
+        result.status === 'abandoned'
+      ) {
+        setNotice(
+          'Payment failed or expired. You can start a new deposit.'
+        );
+
         setDepositReference('');
+
       } else {
         setNotice(
           'Payment is still pending. Check your M-PESA phone and try again.'
         );
       }
+
     } catch (error) {
       setNotice(error.message);
+
     } finally {
       setBusy(false);
     }
   }
 
+  // =====================================
+  // WITHDRAWAL PLACEHOLDER
+  // =====================================
+
   async function requestWithdrawal() {
-    if (Number(amount) <= 0 || pin.length < 4) {
-      setNotice('Enter a valid amount and authorization PIN.');
+    if (
+      !Number.isFinite(Number(amount)) ||
+      Number(amount) <= 0 ||
+      pin.length < 4
+    ) {
+      setNotice(
+        'Enter a valid amount and authorization PIN.'
+      );
       return;
     }
 
@@ -271,16 +329,24 @@ export default function App() {
     );
   }
 
+  // =====================================
+  // SIGN OUT
+  // =====================================
+
   async function signout() {
     await supabase.auth.signOut();
     setSession(null);
   }
 
+  // =====================================
   // AUTHENTICATION SCREEN
+  // =====================================
+
   if (!session) {
     return (
       <div className="auth-wrap">
         <div className="auth-card">
+
           <div className="brand">
             <span className="brand-mark">Z</span>
             Zawadi<span className="brand-pay">Pay</span>
@@ -292,12 +358,19 @@ export default function App() {
               : 'Welcome back'}
           </h1>
 
-          <p className="muted">Your money. Your growth.</p>
+          <p className="muted">
+            Your money. Your growth.
+          </p>
 
-          {notice && <div className="notice">{notice}</div>}
+          {notice && (
+            <div className="notice">
+              {notice}
+            </div>
+          )}
 
           <form onSubmit={authenticate}>
             <label>Email address</label>
+
             <input
               type="email"
               required
@@ -307,6 +380,7 @@ export default function App() {
             />
 
             <label>Password</label>
+
             <input
               type="password"
               minLength="8"
@@ -316,7 +390,10 @@ export default function App() {
               placeholder="At least 8 characters"
             />
 
-            <button className="primary full" disabled={busy}>
+            <button
+              className="primary full"
+              disabled={busy}
+            >
               {busy
                 ? 'Please wait…'
                 : authMode === 'signup'
@@ -333,38 +410,52 @@ export default function App() {
             <button
               onClick={() => {
                 setAuthMode(
-                  authMode === 'signup' ? 'signin' : 'signup'
+                  authMode === 'signup'
+                    ? 'signin'
+                    : 'signup'
                 );
                 setNotice('');
               }}
             >
-              {authMode === 'signup' ? 'Sign in' : 'Create account'}
+              {authMode === 'signup'
+                ? 'Sign in'
+                : 'Create account'}
             </button>
           </p>
 
           <small className="disclaimer">
             Use test accounts only until payments and compliance are configured.
           </small>
+
         </div>
       </div>
     );
   }
 
+  // =====================================
   // MAIN APPLICATION
+  // =====================================
+
   return (
     <div className="layout">
 
       <aside className={'sidebar ' + (menu ? 'open' : '')}>
+
         <div className="brand">
           <span className="brand-mark">Z</span>
           Zawadi<span className="brand-pay">Pay</span>
 
-          <button className="close" onClick={() => setMenu(false)}>
+          <button
+            className="close"
+            onClick={() => setMenu(false)}
+          >
             <X />
           </button>
         </div>
 
-        <small className="side-label">YOUR WALLET</small>
+        <small className="side-label">
+          YOUR WALLET
+        </small>
 
         {nav.map(([name, Icon]) => (
           <button
@@ -372,6 +463,7 @@ export default function App() {
             onClick={() => {
               setPage(name);
               setMenu(false);
+              setNotice('');
             }}
             key={name}
           >
@@ -389,6 +481,7 @@ export default function App() {
             Sign out
           </button>
         </div>
+
       </aside>
 
       {menu && (
@@ -401,7 +494,10 @@ export default function App() {
       <main className="main">
 
         <header>
-          <button className="hamb" onClick={() => setMenu(true)}>
+          <button
+            className="hamb"
+            onClick={() => setMenu(true)}
+          >
             <Menu />
           </button>
 
@@ -417,35 +513,48 @@ export default function App() {
           <div className="welcome">
             <div>
               <small>ZAWADIPAY WALLET</small>
+
               <h1>
-                {page === 'Dashboard' ? 'Welcome back' : page}
+                {page === 'Dashboard'
+                  ? 'Welcome back'
+                  : page}
               </h1>
+
               <p className="muted">
                 Manage your wallet securely.
               </p>
             </div>
 
-            <span className="tag">● Live account</span>
+            <span className="tag">
+              ● Live account
+            </span>
           </div>
 
           {notice && (
             <div className="notice">
               {notice}
-              <button onClick={() => setNotice('')}>×</button>
+
+              <button onClick={() => setNotice('')}>
+                ×
+              </button>
             </div>
           )}
 
           {/* DASHBOARD */}
+
           {page === 'Dashboard' && (
             <>
               <section className="hero">
+
                 <small>WALLET BALANCE (KES)</small>
 
                 <div className="balance">
                   {show ? fmt(balance) : '••••••'}
 
                   <button onClick={() => setShow(!show)}>
-                    {show ? <Eye size={18} /> : <EyeOff size={18} />}
+                    {show
+                      ? <Eye size={18} />
+                      : <EyeOff size={18} />}
                   </button>
                 </div>
 
@@ -457,6 +566,7 @@ export default function App() {
                     Deposit
                   </button>
                 </div>
+
               </section>
 
               <section className="panel">
@@ -475,7 +585,9 @@ export default function App() {
                       onClick={() => setPage(target)}
                       key={name}
                     >
-                      <span><Icon /></span>
+                      <span>
+                        <Icon />
+                      </span>
                       {name}
                     </button>
                   ))}
@@ -483,6 +595,7 @@ export default function App() {
               </section>
 
               <section className="panel">
+
                 <div className="head">
                   <h2>Recent transactions</h2>
 
@@ -503,13 +616,16 @@ export default function App() {
                     Your transactions will appear here.
                   </p>
                 )}
+
               </section>
             </>
           )}
 
           {/* PROFILE */}
+
           {page === 'My profile' && (
             <section className="panel form">
+
               <h2>Profile details</h2>
 
               <p className="muted">
@@ -517,6 +633,7 @@ export default function App() {
               </p>
 
               <form onSubmit={saveProfile}>
+
                 <label>Full name</label>
 
                 <input
@@ -555,16 +672,22 @@ export default function App() {
                   }
                 />
 
-                <button className="primary full" disabled={busy}>
+                <button
+                  className="primary full"
+                  disabled={busy}
+                >
                   Save profile
                 </button>
+
               </form>
             </section>
           )}
 
-          {/* PAYSTACK DEPOSIT */}
+          {/* DEPOSIT */}
+
           {page === 'Deposit' && (
             <section className="panel form">
+
               <h2>Deposit funds</h2>
 
               <p className="muted">
@@ -581,16 +704,22 @@ export default function App() {
                     min="50"
                     max="100000"
                     step="1"
+                    required
                     value={amount}
                     onChange={e => setAmount(e.target.value)}
-                    placeholder="Enter amount"
+                    placeholder="Minimum KSh 50"
                     disabled={busy}
                   />
+
+                  <small className="muted">
+                    Minimum: KSh 50. Maximum: KSh 100,000.
+                  </small>
 
                   <label>M-PESA phone number</label>
 
                   <input
                     type="tel"
+                    required
                     value={depositPhone}
                     onChange={e => setDepositPhone(e.target.value)}
                     placeholder="0712345678"
@@ -602,7 +731,10 @@ export default function App() {
                     onClick={requestDeposit}
                     disabled={busy}
                   >
-                    {busy ? 'Processing…' : 'Pay with M-PESA'}
+                    {busy
+                      ? 'Processing…'
+                      : 'Pay with M-PESA'}
+
                     <ChevronRight />
                   </button>
                 </>
@@ -621,27 +753,33 @@ export default function App() {
                     onClick={checkDepositStatus}
                     disabled={busy}
                   >
-                    {busy ? 'Checking…' : 'Check payment status'}
+                    {busy
+                      ? 'Checking…'
+                      : 'Check payment status'}
                   </button>
 
                   <button
                     className="secondary full"
                     disabled={busy}
                     onClick={() => {
-                      setDepositReference('');
-                      setNotice('You can start a new deposit.');
+                      setNotice(
+                        'Please check the existing payment before starting another deposit.'
+                      );
                     }}
                   >
-                    Start another deposit
+                    Keep current deposit
                   </button>
                 </>
               )}
+
             </section>
           )}
 
           {/* WITHDRAWALS */}
+
           {page === 'Withdraw' && (
             <section className="panel form">
+
               <h2>Withdraw funds</h2>
 
               <p className="muted">
@@ -675,15 +813,19 @@ export default function App() {
               >
                 Request withdrawal
               </button>
+
             </section>
           )}
 
           {/* REFERRALS */}
+
           {page === 'Referrals' && (
             <section className="panel form">
+
               <h2>Referral rewards</h2>
 
               <div className="stats">
+
                 <div>
                   <small>Qualified referrals</small>
                   <b>{ref.count || 0} / 10</b>
@@ -693,6 +835,7 @@ export default function App() {
                   <small>Referral rewards</small>
                   <b>{fmt(ref.earned || 0)}</b>
                 </div>
+
               </div>
 
               <label>Your referral code</label>
@@ -707,12 +850,15 @@ export default function App() {
                 subject to eligibility checks and become
                 withdrawable after 10 qualified referrals.
               </p>
+
             </section>
           )}
 
           {/* TRANSACTIONS */}
+
           {page === 'Transactions' && (
             <section className="panel">
+
               <h2>Transaction history</h2>
 
               {tx.map(t => (
@@ -724,6 +870,7 @@ export default function App() {
                   No transactions yet.
                 </p>
               )}
+
             </section>
           )}
 
@@ -737,21 +884,32 @@ export default function App() {
   );
 }
 
+// =====================================
+// TRANSACTION ROW
+// =====================================
+
 function Tx({ t }) {
   return (
     <div className="tx">
+
       <span className="tx-icon">
         <History size={17} />
       </span>
 
       <div>
-        <b>{t.type || t.entry_type || 'Transaction'}</b>
-        <small>{new Date(t.created_at).toLocaleString()}</small>
+        <b>
+          {t.type || t.entry_type || 'Transaction'}
+        </b>
+
+        <small>
+          {new Date(t.created_at).toLocaleString()}
+        </small>
       </div>
 
       <strong>
         {fmt(t.amount_kes || t.amount || 0)}
       </strong>
+
     </div>
   );
 }
