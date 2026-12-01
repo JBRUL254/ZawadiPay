@@ -20,6 +20,9 @@ const fmt = n => new Intl.NumberFormat('en-KE', {
 
 const nav = [
   ['Dashboard', Home],
+  ['Lipa na M-PESA', Smartphone],
+  ['Pay wallet', CreditCard],
+  ['Send money', Send],
   ['Deposit', ArrowDownToLine],
   ['Withdraw', ArrowUpFromLine],
   ['Referrals', Gift],
@@ -80,6 +83,18 @@ export default function App() {
 
   const [depositPhone, setDepositPhone] = useState('');
   const [depositReference, setDepositReference] = useState('');
+
+  // Wallet-to-wallet transfer fields
+  const [transferPhone, setTransferPhone] = useState('');
+  const [transferAmount, setTransferAmount] = useState('');
+  const [transferPin, setTransferPin] = useState('');
+  const [transferResult, setTransferResult] = useState(null);
+
+  // Lipa na M-PESA fields
+  const [merchantType, setMerchantType] = useState('Paybill');
+  const [merchantNumber, setMerchantNumber] = useState('');
+  const [accountNumber, setAccountNumber] = useState('');
+  const [merchantAmount, setMerchantAmount] = useState('');
 
   const [show, setShow] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -160,6 +175,14 @@ export default function App() {
     } catch (error) {
       setNotice(error.message);
     }
+  }
+
+  function goTo(target) {
+    setPage(target);
+    setMenu(false);
+    setNotice('');
+    setTransferResult(null);
+    setTransferPin('');
   }
 
   // SIGN IN / SIGN UP
@@ -542,6 +565,122 @@ export default function App() {
     }
   }
 
+  // PAY WALLET / SEND MONEY
+  // Both actions send to a phone number registered with ZawadiPay.
+  async function requestWalletTransfer(e) {
+    e.preventDefault();
+
+    const cleanPhone = transferPhone.replace(/[\s()-]/g, '');
+    const sendAmount = Number(transferAmount);
+
+    if (!/^(\+?254|0)[17]\d{8}$/.test(cleanPhone)) {
+      setNotice('Enter a valid Kenyan phone number registered with ZawadiPay.');
+      return;
+    }
+
+    if (
+      !Number.isSafeInteger(sendAmount) ||
+      sendAmount < 1 ||
+      sendAmount > 100000
+    ) {
+      setNotice('Enter a whole-number amount between KSh 1 and KSh 100,000.');
+      return;
+    }
+
+    if (!/^\d{4}$/.test(transferPin)) {
+      setNotice('Enter your 4-digit transaction PIN.');
+      return;
+    }
+
+    if (
+      security.lockedUntil &&
+      new Date(security.lockedUntil) > new Date()
+    ) {
+      setNotice(
+        'Your PIN is locked. Reset it using your account password before sending money.'
+      );
+      return;
+    }
+
+    if (sendAmount > Number(balance)) {
+      setNotice('Insufficient wallet balance.');
+      return;
+    }
+
+    setBusy(true);
+    setNotice('');
+    setTransferResult(null);
+
+    try {
+      const result = await api('/wallet/transfer', {
+        method: 'POST',
+        body: JSON.stringify({
+          phone: cleanPhone,
+          amount: sendAmount,
+          pin: transferPin
+        })
+      });
+
+      setTransferResult(result);
+      setTransferPhone('');
+      setTransferAmount('');
+      setTransferPin('');
+
+      await loadData();
+
+      setNotice(result.message || 'Money sent successfully.');
+
+    } catch (error) {
+      setNotice(error.message);
+      setTransferPin('');
+      await loadData();
+
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // RESET TRANSFER FORM
+  function resetTransfer() {
+    setTransferPhone('');
+    setTransferAmount('');
+    setTransferPin('');
+    setTransferResult(null);
+    setNotice('');
+  }
+
+  // LIPA NA M-PESA INSTRUCTIONS
+  function showMerchantInstructions(e) {
+    e.preventDefault();
+
+    const value = Number(merchantAmount);
+    const number = merchantNumber.trim();
+    const account = accountNumber.trim();
+
+    if (!number || !/^\d+$/.test(number)) {
+      setNotice('Enter a valid Paybill or Till number.');
+      return;
+    }
+
+    if (
+      !Number.isSafeInteger(value) ||
+      value < 1 ||
+      value > 100000
+    ) {
+      setNotice('Enter an amount between KSh 1 and KSh 100,000.');
+      return;
+    }
+
+    if (merchantType === 'Paybill' && !account) {
+      setNotice('Enter the Paybill account number.');
+      return;
+    }
+
+    setNotice(
+      'Payment details are ready. Open your M-PESA menu or app and follow the instructions below.'
+    );
+  }
+
   // SIGN OUT
   async function signout() {
     await supabase.auth.signOut();
@@ -664,11 +803,7 @@ export default function App() {
         {nav.map(([name, Icon]) => (
           <button
             className={'nav ' + (page === name ? 'active' : '')}
-            onClick={() => {
-              setPage(name);
-              setMenu(false);
-              setNotice('');
-            }}
+            onClick={() => goTo(name)}
             key={name}
           >
             <Icon size={18} />
@@ -728,7 +863,8 @@ export default function App() {
               <h2>Create your PIN</h2>
 
               <p className="muted">
-                Create a four-digit PIN. You will need it whenever you withdraw money.
+                Create a four-digit PIN. You will need it whenever you withdraw
+                or send money.
               </p>
 
               <form onSubmit={createPin}>
@@ -786,7 +922,7 @@ export default function App() {
                 <div className="hero-bottom">
                   Available balance
 
-                  <button onClick={() => setPage('Deposit')}>
+                  <button onClick={() => goTo('Deposit')}>
                     <Plus size={16} />
                     Deposit
                   </button>
@@ -798,14 +934,14 @@ export default function App() {
 
                 <div className="actions">
                   {[
-                    [Smartphone, 'Lipa na M-PESA', 'Deposit'],
-                    [CreditCard, 'Pay wallet', 'Deposit'],
-                    [Send, 'Send money', 'Withdraw'],
+                    [Smartphone, 'Lipa na M-PESA', 'Lipa na M-PESA'],
+                    [CreditCard, 'Pay wallet', 'Pay wallet'],
+                    [Send, 'Send money', 'Send money'],
                     [Gift, 'Referrals', 'Referrals'],
                     [FileText, 'Statement', 'Transactions'],
                     [History, 'Transactions', 'Transactions']
                   ].map(([Icon, name, target]) => (
-                    <button onClick={() => setPage(target)} key={name}>
+                    <button onClick={() => goTo(target)} key={name}>
                       <span><Icon /></span>
                       {name}
                     </button>
@@ -819,7 +955,7 @@ export default function App() {
 
                   <button
                     className="link"
-                    onClick={() => setPage('Transactions')}
+                    onClick={() => goTo('Transactions')}
                   >
                     View all
                   </button>
@@ -877,6 +1013,360 @@ export default function App() {
                   Save profile
                 </button>
               </form>
+            </section>
+          )}
+
+          {/* LIPA NA M-PESA */}
+          {page === 'Lipa na M-PESA' && (
+            <section className="panel form">
+              <h2>Lipa na M-PESA</h2>
+
+              <p className="muted">
+                Make a payment to a merchant using their Paybill or Till number.
+              </p>
+
+              <label>Payment method</label>
+
+              <select
+                value={merchantType}
+                onChange={e => {
+                  setMerchantType(e.target.value);
+                  setNotice('');
+                }}
+                disabled={busy}
+              >
+                <option value="Paybill">Paybill</option>
+                <option value="Till">Buy Goods (Till)</option>
+              </select>
+
+              <label>
+                {merchantType === 'Paybill' ? 'Business Paybill number' : 'Till number'}
+              </label>
+
+              <input
+                type="text"
+                inputMode="numeric"
+                value={merchantNumber}
+                onChange={e =>
+                  setMerchantNumber(e.target.value.replace(/\D/g, ''))
+                }
+                placeholder="Enter merchant number"
+                disabled={busy}
+              />
+
+              {merchantType === 'Paybill' && (
+                <>
+                  <label>Account number</label>
+
+                  <input
+                    type="text"
+                    value={accountNumber}
+                    onChange={e => setAccountNumber(e.target.value.trim())}
+                    placeholder="Enter account/reference number"
+                    disabled={busy}
+                  />
+                </>
+              )}
+
+              <label>Amount (KES)</label>
+
+              <input
+                type="number"
+                min="1"
+                max="100000"
+                step="1"
+                value={merchantAmount}
+                onChange={e => setMerchantAmount(e.target.value)}
+                placeholder="Enter amount"
+                disabled={busy}
+              />
+
+              <button
+                className="primary full"
+                onClick={showMerchantInstructions}
+                disabled={busy}
+              >
+                Show payment instructions
+                <ChevronRight />
+              </button>
+
+              {merchantNumber && Number(merchantAmount) > 0 && (
+                <div className="notice">
+                  <b>Payment details</b>
+                  <br />
+                  Method: {merchantType}
+                  <br />
+                  Merchant number: {merchantNumber}
+                  {merchantType === 'Paybill' && (
+                    <>
+                      <br />
+                      Account number: {accountNumber || 'Not entered'}
+                    </>
+                  )}
+                  <br />
+                  Amount: {fmt(merchantAmount)}
+                </div>
+              )}
+
+              <div className="panel">
+                <h3>How to complete your payment</h3>
+
+                <p className="muted">
+                  ZawadiPay currently prepares the merchant payment details.
+                  Complete the actual payment from your M-PESA app or SIM Toolkit.
+                </p>
+
+                {merchantType === 'Paybill' ? (
+                  <ol>
+                    <li>Open your M-PESA menu or app.</li>
+                    <li>Select Lipa na M-PESA.</li>
+                    <li>Select Pay Bill.</li>
+                    <li>Enter the merchant Paybill number shown above.</li>
+                    <li>Enter the account number shown above.</li>
+                    <li>Enter the amount and confirm the merchant details.</li>
+                    <li>Enter your M-PESA PIN to complete payment.</li>
+                  </ol>
+                ) : (
+                  <ol>
+                    <li>Open your M-PESA menu or app.</li>
+                    <li>Select Lipa na M-PESA.</li>
+                    <li>Select Buy Goods and Services.</li>
+                    <li>Enter the Till number shown above.</li>
+                    <li>Enter the amount and confirm the merchant details.</li>
+                    <li>Enter your M-PESA PIN to complete payment.</li>
+                  </ol>
+                )}
+
+                <p className="muted">
+                  Always verify the merchant name and amount on your M-PESA
+                  confirmation screen before entering your M-PESA PIN.
+                </p>
+              </div>
+
+              <p className="muted">
+                This screen does not deduct money from your ZawadiPay wallet
+                or automatically send a payment to the merchant.
+              </p>
+            </section>
+          )}
+
+          {/* PAY WALLET */}
+          {page === 'Pay wallet' && (
+            <section className="panel form">
+              <h2>Pay a ZawadiPay wallet</h2>
+
+              <p className="muted">
+                Pay another ZawadiPay user directly using the phone number
+                registered to their account.
+              </p>
+
+              <div className="stats">
+                <div>
+                  <small>Available balance</small>
+                  <b>{fmt(balance)}</b>
+                </div>
+              </div>
+
+              {!security.hasPin ? (
+                <div className="notice">
+                  Create your four-digit PIN before making wallet payments.
+                </div>
+              ) : transferResult ? (
+                <div className="notice">
+                  <h3>Payment successful</h3>
+
+                  <p>
+                    Amount: <b>{fmt(transferResult.amount)}</b>
+                  </p>
+
+                  <p>
+                    Recipient: <b>{transferResult.recipient?.name || 'ZawadiPay user'}</b>
+                  </p>
+
+                  <p>
+                    Phone: <b>{transferResult.recipient?.phone || 'Registered number'}</b>
+                  </p>
+
+                  <p>
+                    Reference: <b>{transferResult.reference}</b>
+                  </p>
+
+                  <button
+                    className="primary full"
+                    onClick={resetTransfer}
+                  >
+                    Make another payment
+                  </button>
+                </div>
+              ) : (
+                <form onSubmit={requestWalletTransfer}>
+                  <label>Recipient's registered ZawadiPay phone number</label>
+
+                  <input
+                    type="tel"
+                    required
+                    value={transferPhone}
+                    onChange={e => setTransferPhone(e.target.value)}
+                    placeholder="0712345678"
+                    disabled={busy}
+                  />
+
+                  <label>Amount (KES)</label>
+
+                  <input
+                    type="number"
+                    min="1"
+                    max="100000"
+                    step="1"
+                    required
+                    value={transferAmount}
+                    onChange={e => setTransferAmount(e.target.value)}
+                    placeholder="Enter payment amount"
+                    disabled={busy}
+                  />
+
+                  <label>Your ZawadiPay PIN</label>
+
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    maxLength="4"
+                    required
+                    value={transferPin}
+                    onChange={e =>
+                      setTransferPin(e.target.value.replace(/\D/g, '').slice(0, 4))
+                    }
+                    placeholder="Enter your 4-digit PIN"
+                    disabled={busy}
+                  />
+
+                  <div className="notice">
+                    This payment will be deducted from your ZawadiPay wallet
+                    and credited to the recipient's ZawadiPay wallet.
+                    Check the phone number carefully before sending.
+                  </div>
+
+                  <button
+                    className="primary full"
+                    type="submit"
+                    disabled={busy}
+                  >
+                    {busy ? 'Processing payment…' : 'Pay wallet'}
+                    <ChevronRight />
+                  </button>
+                </form>
+              )}
+            </section>
+          )}
+
+          {/* SEND MONEY */}
+          {page === 'Send money' && (
+            <section className="panel form">
+              <h2>Send money</h2>
+
+              <p className="muted">
+                Send money to someone with a registered ZawadiPay account.
+                You only need their registered phone number.
+              </p>
+
+              <div className="stats">
+                <div>
+                  <small>Available balance</small>
+                  <b>{fmt(balance)}</b>
+                </div>
+              </div>
+
+              {!security.hasPin ? (
+                <div className="notice">
+                  Create your four-digit PIN before sending money.
+                </div>
+              ) : transferResult ? (
+                <div className="notice">
+                  <h3>Money sent successfully</h3>
+
+                  <p>
+                    Amount sent: <b>{fmt(transferResult.amount)}</b>
+                  </p>
+
+                  <p>
+                    Recipient: <b>{transferResult.recipient?.name || 'ZawadiPay user'}</b>
+                  </p>
+
+                  <p>
+                    Recipient phone: <b>{transferResult.recipient?.phone || 'Registered number'}</b>
+                  </p>
+
+                  <p>
+                    Transaction reference: <b>{transferResult.reference}</b>
+                  </p>
+
+                  <button
+                    className="primary full"
+                    onClick={resetTransfer}
+                  >
+                    Send more money
+                  </button>
+                </div>
+              ) : (
+                <form onSubmit={requestWalletTransfer}>
+                  <label>Recipient's ZawadiPay phone number</label>
+
+                  <input
+                    type="tel"
+                    required
+                    value={transferPhone}
+                    onChange={e => setTransferPhone(e.target.value)}
+                    placeholder="0712345678"
+                    disabled={busy}
+                  />
+
+                  <label>Amount to send (KES)</label>
+
+                  <input
+                    type="number"
+                    min="1"
+                    max="100000"
+                    step="1"
+                    required
+                    value={transferAmount}
+                    onChange={e => setTransferAmount(e.target.value)}
+                    placeholder="Enter amount"
+                    disabled={busy}
+                  />
+
+                  <label>Transaction PIN</label>
+
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    maxLength="4"
+                    required
+                    value={transferPin}
+                    onChange={e =>
+                      setTransferPin(e.target.value.replace(/\D/g, '').slice(0, 4))
+                    }
+                    placeholder="Enter your 4-digit PIN"
+                    disabled={busy}
+                  />
+
+                  <div className="notice">
+                    <b>Before sending</b>
+                    <br />
+                    Make sure the phone number belongs to the intended
+                    ZawadiPay recipient. Transfers are processed immediately
+                    and may not be reversible.
+                  </div>
+
+                  <button
+                    className="primary full"
+                    type="submit"
+                    disabled={busy}
+                  >
+                    {busy ? 'Sending money…' : 'Send money'}
+                    <ChevronRight />
+                  </button>
+                </form>
+              )}
             </section>
           )}
 
