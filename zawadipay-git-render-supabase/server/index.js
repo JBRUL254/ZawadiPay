@@ -11,7 +11,6 @@ const app = express();
 app.use(cors());
 
 const PORT = process.env.PORT || 10000;
-
 const URL = process.env.SUPABASE_URL;
 const KEY = process.env.SUPABASE_ANON_KEY;
 const SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -30,10 +29,6 @@ if (!URL || !KEY) console.warn('Missing Supabase configuration.');
 if (!admin) console.warn('Missing Supabase service role configuration.');
 if (!PAYSTACK_SECRET) console.warn('Missing PAYSTACK_SECRET_KEY.');
 
-// =====================================
-// AUTHENTICATION
-// =====================================
-
 function supabaseFor(req) {
   const token = (req.headers.authorization || '')
     .replace(/^Bearer\s+/i, '');
@@ -42,9 +37,7 @@ function supabaseFor(req) {
 
   return createClient(URL, KEY, {
     global: {
-      headers: {
-        Authorization: `Bearer ${token}`
-      }
+      headers: { Authorization: `Bearer ${token}` }
     },
     auth: {
       persistSession: false,
@@ -58,9 +51,7 @@ async function auth(req, res, next) {
     const sb = supabaseFor(req);
 
     if (!sb) {
-      return res.status(401).json({
-        error: 'Sign in required.'
-      });
+      return res.status(401).json({ error: 'Sign in required.' });
     }
 
     const {
@@ -79,9 +70,7 @@ async function auth(req, res, next) {
     next();
   } catch (error) {
     console.error('Authentication error:', error);
-    res.status(500).json({
-      error: 'Authentication error.'
-    });
+    res.status(500).json({ error: 'Authentication error.' });
   }
 }
 
@@ -95,10 +84,6 @@ function requirePaymentConfig(res) {
   return true;
 }
 
-// =====================================
-// PHONE NUMBER NORMALIZATION
-// =====================================
-
 function normalizeKenyanPhone(value) {
   let phone = String(value || '').replace(/[\s()-]/g, '');
 
@@ -106,24 +91,56 @@ function normalizeKenyanPhone(value) {
     phone = '+254' + phone.slice(1);
   } else if (/^254[17]\d{8}$/.test(phone)) {
     phone = '+' + phone;
-  } else if (/^\+254[17]\d{8}$/.test(phone)) {
-    // Already normalized.
-  } else {
+  } else if (!/^\+254[17]\d{8}$/.test(phone)) {
     return null;
   }
 
   return phone;
 }
 
-// =====================================
-// HEALTH CHECK
-// =====================================
+function pinIsValid(pin) {
+  return /^\d{4}$/.test(String(pin || ''));
+}
+
+function hashPin(pin) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = crypto.scryptSync(String(pin), salt, 64).toString('hex');
+  return `${salt}:${hash}`;
+}
+
+function verifyPin(pin, storedHash) {
+  if (!storedHash || typeof storedHash !== 'string') return false;
+
+  const [salt, stored] = storedHash.split(':');
+  if (!salt || !stored) return false;
+
+  try {
+    const actual = crypto.scryptSync(String(pin), salt, 64);
+    const expected = Buffer.from(stored, 'hex');
+
+    return expected.length === actual.length &&
+      crypto.timingSafeEqual(actual, expected);
+  } catch {
+    return false;
+  }
+}
+
+async function paystackRequest(endpoint, body) {
+  const response = await fetch(`https://api.paystack.co${endpoint}`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${PAYSTACK_SECRET}`,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify(body)
+  });
+
+  const result = await response.json();
+  return { response, result };
+}
 
 app.get('/api/health', (_req, res) => {
-  res.json({
-    ok: true,
-    service: 'ZawadiPay API'
-  });
+  res.json({ ok: true, service: 'ZawadiPay API' });
 });
 
 // =====================================
@@ -139,39 +156,112 @@ app.post(
         return res.sendStatus(400);
       }
 
-      const signature =
-        req.get('x-paystack-signature') || '';
+      const signature = req.get('x-paystack-signature') || '';
 
       if (!/^[a-f0-9]{128}$/i.test(signature)) {
         return res.sendStatus(401);
       }
 
-      const expectedSignature = crypto
+      const expected = crypto
         .createHmac('sha512', PAYSTACK_SECRET)
         .update(req.body)
         .digest();
 
-      const receivedSignature = Buffer.from(signature, 'hex');
+      const received = Buffer.from(signature, 'hex');
 
       if (
-        !crypto.timingSafeEqual(
-          expectedSignature,
-          receivedSignature
-        )
+        !crypto.timingSafeEqual(expected, received)
       ) {
         return res.sendStatus(401);
       }
 
       const event = JSON.parse(req.body.toString('utf8'));
+      const reference = event.data?.reference;
 
+      // Handle withdrawal transfer events.
+      if (
+        ['transfer.success', 'transfer.failed', 'transfer.reversed']
+          .includes(event.event)
+      ) {
+        if (!reference) return res.sendStatus(200);
+
+        const { data: withdrawal, error: lookupError } = await admin
+          .from('withdrawal_requests')
+          .select('reference,amount_kes')
+          .eq('reference', reference)
+          .maybeSingle();
+
+        if (lookupError) {
+          console.error('Withdrawal lookup failed:', lookupError.message);
+          return res.sendStatus(500);
+        }
+
+        // Ignore transfers not created by this wallet.
+        if (!withdrawal) return res.sendStatus(200);
+
+        // Verify transfer directly with Paystack before settling funds.
+        const verifyResponse = await fetch(
+          `https://api.paystack.co/transfer/verify/${encodeURIComponent(reference)}`,
+          {
+            headers: {
+              Authorization: `Bearer ${PAYSTACK_SECRET}`
+            }
+          }
+        );
+
+        const verification = await verifyResponse.json();
+        const transfer = verification.data;
+
+        if (
+          !verifyResponse.ok ||
+          !verification.status ||
+          transfer?.reference !== reference ||
+          transfer?.currency !== 'KES' ||
+          Number(transfer?.amount) !== Number(withdrawal.amount_kes) * 100
+        ) {
+          console.error('Transfer verification mismatch:', reference);
+          return res.sendStatus(200);
+        }
+
+        let outcome = 'processing';
+
+        if (transfer.status === 'success') {
+          outcome = 'success';
+        } else if (
+          ['failed', 'reversed'].includes(transfer.status) ||
+          event.event === 'transfer.reversed'
+        ) {
+          outcome = 'failed';
+        }
+
+        const { error: settleError } = await admin.rpc(
+          'settle_wallet_withdrawal',
+          {
+            p_reference: reference,
+            p_outcome: outcome,
+            p_transfer_code: transfer.transfer_code || null,
+            p_failure_reason:
+              outcome === 'failed'
+                ? (transfer.reason || transfer.message || 'Transfer failed')
+                : null
+          }
+        );
+
+        if (settleError) {
+          console.error('Withdrawal settlement failed:', settleError.message);
+          return res.sendStatus(500);
+        }
+
+        return res.sendStatus(200);
+      }
+
+      // Existing deposit webhook.
       if (event.event !== 'charge.success') {
         return res.sendStatus(200);
       }
 
-      const reference = event.data?.reference;
       if (!reference) return res.sendStatus(200);
 
-      // Verify the payment directly with Paystack.
       const verifyResponse = await fetch(
         `https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`,
         {
@@ -209,13 +299,8 @@ app.post(
         return res.sendStatus(500);
       }
 
-      if (!deposit) {
-        console.error('Deposit not found:', reference);
-        return res.sendStatus(200);
-      }
+      if (!deposit) return res.sendStatus(200);
 
-      // The Paystack amount is in subunits.
-      // Example: KSh 100 = 10,000 subunits.
       const paidAmount = Number(payment.amount);
       const expectedAmount = Number(deposit.amount_kes) * 100;
 
@@ -223,15 +308,10 @@ app.post(
         !Number.isFinite(paidAmount) ||
         paidAmount !== expectedAmount
       ) {
-        console.error('Payment amount mismatch:', {
-          reference,
-          paidAmount,
-          expectedAmount
-        });
+        console.error('Payment amount mismatch:', reference);
         return res.sendStatus(200);
       }
 
-      // Credit wallet once through the database function.
       const { error: creditError } = await admin.rpc(
         'credit_paystack_deposit',
         { p_reference: reference }
@@ -250,10 +330,6 @@ app.post(
     }
   }
 );
-
-// =====================================
-// JSON BODY PARSER
-// =====================================
 
 app.use(express.json({ limit: '100kb' }));
 
@@ -276,10 +352,7 @@ app.get('/api/profile', auth, async (req, res) => {
     const code = 'ZP' +
       req.user.id.replace(/-/g, '').slice(0, 8).toUpperCase();
 
-    const {
-      data: created,
-      error: insertError
-    } = await req.sb
+    const { data: created, error: insertError } = await req.sb
       .from('profiles')
       .insert({
         id: req.user.id,
@@ -305,9 +378,7 @@ app.put('/api/profile', auth, async (req, res) => {
   const address = String(req.body.address || '').trim();
 
   if (full_name.length < 2) {
-    return res.status(400).json({
-      error: 'Enter your full legal name.'
-    });
+    return res.status(400).json({ error: 'Enter your full legal name.' });
   }
 
   if (
@@ -315,9 +386,7 @@ app.put('/api/profile', auth, async (req, res) => {
     phone.length > 30 ||
     address.length > 300
   ) {
-    return res.status(400).json({
-      error: 'Profile field too long.'
-    });
+    return res.status(400).json({ error: 'Profile field too long.' });
   }
 
   const { data, error } = await req.sb
@@ -340,28 +409,175 @@ app.put('/api/profile', auth, async (req, res) => {
 });
 
 // =====================================
+// PIN SECURITY
+// =====================================
+
+app.get('/api/security/status', auth, async (req, res) => {
+  if (!admin) {
+    return res.status(503).json({ error: 'Security service unavailable.' });
+  }
+
+  const { data, error } = await admin
+    .from('user_security')
+    .select('pin_hash,pin_attempts,pin_locked_until')
+    .eq('user_id', req.user.id)
+    .maybeSingle();
+
+  if (error) {
+    return res.status(500).json({ error: 'Could not load PIN status.' });
+  }
+
+  const lockedUntil = data?.pin_locked_until || null;
+  const locked = lockedUntil && new Date(lockedUntil) > new Date();
+
+  res.json({
+    hasPin: Boolean(data?.pin_hash),
+    lockedUntil: locked ? lockedUntil : null,
+    pinAttempts: Number(data?.pin_attempts || 0)
+  });
+});
+
+app.post('/api/security/pin/setup', auth, async (req, res) => {
+  if (!admin) {
+    return res.status(503).json({ error: 'Security service unavailable.' });
+  }
+
+  const { pin, confirmPin } = req.body || {};
+
+  if (!pinIsValid(pin)) {
+    return res.status(400).json({ error: 'Your PIN must contain exactly 4 digits.' });
+  }
+
+  if (pin !== confirmPin) {
+    return res.status(400).json({ error: 'PIN entries do not match.' });
+  }
+
+  const { data: existing, error: readError } = await admin
+    .from('user_security')
+    .select('pin_hash')
+    .eq('user_id', req.user.id)
+    .maybeSingle();
+
+  if (readError) {
+    return res.status(500).json({ error: 'Could not check your PIN.' });
+  }
+
+  if (existing?.pin_hash) {
+    return res.status(409).json({
+      error: 'A PIN already exists. Use the reset option to change it.'
+    });
+  }
+
+  const { error } = await admin
+    .from('user_security')
+    .upsert({
+      user_id: req.user.id,
+      pin_hash: hashPin(pin),
+      pin_attempts: 0,
+      pin_locked_until: null,
+      pin_updated_at: new Date().toISOString()
+    }, { onConflict: 'user_id' });
+
+  if (error) {
+    console.error('PIN setup error:', error.message);
+    return res.status(500).json({ error: 'Could not save your PIN.' });
+  }
+
+  res.json({ success: true, message: 'Your PIN has been created.' });
+});
+
+// Reset PIN after verifying the account password with Supabase.
+app.post('/api/security/pin/reset', auth, async (req, res) => {
+  if (!admin || !KEY) {
+    return res.status(503).json({ error: 'Security service unavailable.' });
+  }
+
+  const { password, pin, confirmPin } = req.body || {};
+
+  if (!password || typeof password !== 'string') {
+    return res.status(400).json({ error: 'Enter your account password.' });
+  }
+
+  if (!pinIsValid(pin)) {
+    return res.status(400).json({ error: 'Your new PIN must contain exactly 4 digits.' });
+  }
+
+  if (pin !== confirmPin) {
+    return res.status(400).json({ error: 'PIN entries do not match.' });
+  }
+
+  // Re-authenticate the account password; do not trust the current session alone.
+  const verifier = createClient(URL, KEY, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false
+    }
+  });
+
+  const { data: verified, error: passwordError } =
+    await verifier.auth.signInWithPassword({
+      email: req.user.email,
+      password
+    });
+
+  if (
+    passwordError ||
+    !verified?.user ||
+    verified.user.id !== req.user.id
+  ) {
+    return res.status(401).json({
+      error: 'The account password is incorrect.'
+    });
+  }
+
+  const { error: updateError } = await admin
+    .from('user_security')
+    .upsert({
+      user_id: req.user.id,
+      pin_hash: hashPin(pin),
+      pin_attempts: 0,
+      pin_locked_until: null,
+      pin_updated_at: new Date().toISOString()
+    }, { onConflict: 'user_id' });
+
+  if (updateError) {
+    console.error('PIN reset error:', updateError.message);
+    return res.status(500).json({ error: 'Could not reset your PIN.' });
+  }
+
+  await admin.rpc('clear_pin_failures', {
+    p_user_id: req.user.id
+  });
+
+  res.json({ success: true, message: 'Your PIN has been reset.' });
+});
+
+// =====================================
 // WALLET
 // =====================================
 
 app.get('/api/wallet', auth, async (req, res) => {
   const { data, error } = await req.sb
     .from('wallet_ledger')
-    .select('amount_kes')
-    .eq('user_id', req.user.id)
-    .eq('status', 'posted');
+    .select('amount_kes,status,entry_type')
+    .eq('user_id', req.user.id);
 
   if (error) {
     return res.status(500).json({ error: error.message });
   }
 
-  const balance = (data || []).reduce(
-    (sum, row) => sum + Number(row.amount_kes || 0),
-    0
-  );
+  // Pending withdrawals are reservations and reduce available balance.
+  const balance = (data || []).reduce((sum, row) => {
+    if (
+      row.status === 'posted' ||
+      (row.status === 'pending' && row.entry_type === 'withdrawal')
+    ) {
+      return sum + Number(row.amount_kes || 0);
+    }
+    return sum;
+  }, 0);
 
-  res.json({
-    balance: Number(balance.toFixed(2))
-  });
+  res.json({ balance: Number(balance.toFixed(2)) });
 });
 
 // =====================================
@@ -384,7 +600,7 @@ app.get('/api/transactions', auth, async (req, res) => {
 });
 
 // =====================================
-// START M-PESA DEPOSIT
+// PAYSTACK M-PESA DEPOSIT
 // =====================================
 
 app.post('/api/paystack/deposit', auth, async (req, res) => {
@@ -394,7 +610,6 @@ app.post('/api/paystack/deposit', auth, async (req, res) => {
     const amount = Number(req.body.amount);
     const phone = normalizeKenyanPhone(req.body.phone);
 
-    // Enforce whole KSh amounts from 50 to 100,000.
     if (
       !Number.isSafeInteger(amount) ||
       amount < 50 ||
@@ -419,7 +634,6 @@ app.post('/api/paystack/deposit', auth, async (req, res) => {
 
     const reference = 'ZP-' + crypto.randomUUID();
 
-    // Store the amount as whole KSh in Supabase.
     const { error: insertError } = await admin
       .from('paystack_deposits')
       .insert({
@@ -432,52 +646,28 @@ app.post('/api/paystack/deposit', auth, async (req, res) => {
 
     if (insertError) {
       console.error('Deposit record error:', insertError.message);
-      return res.status(500).json({
-        error: 'Could not create deposit.'
-      });
+      return res.status(500).json({ error: 'Could not create deposit.' });
     }
 
-    // Convert KSh to subunits for Paystack.
-    // KSh 50 = 5000; KSh 100 = 10000.
-    const paystackAmount = amount * 100;
-
-    const response = await fetch(
-      'https://api.paystack.co/charge',
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${PAYSTACK_SECRET}`,
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          amount: paystackAmount,
-          email: req.user.email,
-          currency: 'KES',
-          reference,
-          mobile_money: {
-            phone,
-            provider: 'mpesa'
-          }
-        })
+    const { response, result } = await paystackRequest('/charge', {
+      amount: amount * 100,
+      email: req.user.email,
+      currency: 'KES',
+      reference,
+      mobile_money: {
+        phone,
+        provider: 'mpesa'
       }
-    );
-
-    const result = await response.json();
+    });
 
     if (!response.ok || !result.status) {
       await admin
         .from('paystack_deposits')
-        .update({
-          status: 'failed',
-          paystack_status: 'failed'
-        })
+        .update({ status: 'failed', paystack_status: 'failed' })
         .eq('reference', reference);
 
-      console.error('Paystack charge error:', result);
-
       return res.status(400).json({
-        error: result.message ||
-          'Paystack could not start the M-PESA payment.'
+        error: result.message || 'Paystack could not start the M-PESA payment.'
       });
     }
 
@@ -497,24 +687,15 @@ app.post('/api/paystack/deposit', auth, async (req, res) => {
 
   } catch (error) {
     console.error('Deposit error:', error);
-    res.status(500).json({
-      error: 'Could not initiate deposit.'
-    });
+    res.status(500).json({ error: 'Could not initiate deposit.' });
   }
 });
-
-// =====================================
-// CHECK DEPOSIT STATUS
-// =====================================
 
 app.get('/api/paystack/deposit/:reference', auth, async (req, res) => {
   if (!requirePaymentConfig(res)) return;
 
   try {
-    const {
-      data: deposit,
-      error
-    } = await admin
+    const { data: deposit, error } = await admin
       .from('paystack_deposits')
       .select('reference,amount_kes,status,created_at')
       .eq('reference', req.params.reference)
@@ -522,35 +703,23 @@ app.get('/api/paystack/deposit/:reference', auth, async (req, res) => {
       .maybeSingle();
 
     if (error || !deposit) {
-      return res.status(404).json({
-        error: 'Deposit not found.'
-      });
+      return res.status(404).json({ error: 'Deposit not found.' });
     }
 
     if (deposit.status === 'success') {
-      return res.json({
-        status: 'success',
-        deposit
-      });
+      return res.json({ status: 'success', deposit });
     }
 
-    // Give the customer time to approve the STK prompt.
-    const age = Date.now() -
-      new Date(deposit.created_at).getTime();
+    const age = Date.now() - new Date(deposit.created_at).getTime();
 
     if (age < 10000) {
-      return res.json({
-        status: 'pending',
-        deposit
-      });
+      return res.json({ status: 'pending', deposit });
     }
 
     const response = await fetch(
       `https://api.paystack.co/transaction/verify/${encodeURIComponent(deposit.reference)}`,
       {
-        headers: {
-          Authorization: `Bearer ${PAYSTACK_SECRET}`
-        }
+        headers: { Authorization: `Bearer ${PAYSTACK_SECRET}` }
       }
     );
 
@@ -564,13 +733,8 @@ app.get('/api/paystack/deposit/:reference', auth, async (req, res) => {
       payment.currency === 'KES' &&
       payment.reference === deposit.reference
     ) {
-      const paidAmount = Number(payment.amount);
-      const expectedAmount = Number(deposit.amount_kes) * 100;
-
-      if (paidAmount !== expectedAmount) {
-        return res.status(400).json({
-          error: 'Payment amount mismatch.'
-        });
+      if (Number(payment.amount) !== Number(deposit.amount_kes) * 100) {
+        return res.status(400).json({ error: 'Payment amount mismatch.' });
       }
 
       const { error: creditError } = await admin.rpc(
@@ -580,28 +744,285 @@ app.get('/api/paystack/deposit/:reference', auth, async (req, res) => {
 
       if (creditError) {
         console.error('Wallet credit failed:', creditError.message);
-        return res.status(500).json({
-          error: 'Wallet credit failed.'
-        });
+        return res.status(500).json({ error: 'Wallet credit failed.' });
       }
 
-      return res.json({
-        status: 'success',
-        deposit
-      });
+      return res.json({ status: 'success', deposit });
     }
 
-    res.json({
-      status: payment?.status || 'pending',
-      deposit
-    });
+    res.json({ status: payment?.status || 'pending', deposit });
 
   } catch (error) {
     console.error('Deposit verification error:', error);
+    res.status(500).json({ error: 'Could not verify payment.' });
+  }
+});
+
+// =====================================
+// M-PESA WITHDRAWALS
+// =====================================
+
+app.post('/api/withdrawals', auth, async (req, res) => {
+  if (!requirePaymentConfig(res)) return;
+
+  let reservedReference = null;
+
+  try {
+    const amount = Number(req.body.amount);
+    const phone = normalizeKenyanPhone(req.body.phone);
+    const pin = String(req.body.pin || '');
+
+    if (!Number.isSafeInteger(amount) || amount < 1) {
+      return res.status(400).json({
+        error: 'Enter a valid whole-number withdrawal amount.'
+      });
+    }
+
+    if (!phone) {
+      return res.status(400).json({
+        error: 'Enter a valid Kenyan M-PESA number.'
+      });
+    }
+
+    if (!pinIsValid(pin)) {
+      return res.status(400).json({
+        error: 'Enter your 4-digit PIN.'
+      });
+    }
+
+    const { data: security, error: securityError } = await admin
+      .from('user_security')
+      .select('pin_hash,pin_attempts,pin_locked_until')
+      .eq('user_id', req.user.id)
+      .maybeSingle();
+
+    if (securityError) {
+      return res.status(500).json({ error: 'Could not verify your PIN.' });
+    }
+
+    if (!security?.pin_hash) {
+      return res.status(400).json({
+        error: 'Create your PIN before making a withdrawal.'
+      });
+    }
+
+    if (
+      security.pin_locked_until &&
+      new Date(security.pin_locked_until) > new Date()
+    ) {
+      return res.status(423).json({
+        error: 'Your PIN is locked after four incorrect attempts. Reset it using your account password.',
+        lockedUntil: security.pin_locked_until
+      });
+    }
+
+    if (!verifyPin(pin, security.pin_hash)) {
+      const { data: failureRows, error: failureError } = await admin.rpc(
+        'record_pin_failure',
+        { p_user_id: req.user.id }
+      );
+
+      if (failureError) {
+        console.error('PIN attempt update failed:', failureError.message);
+        return res.status(500).json({ error: 'Could not record PIN attempt.' });
+      }
+
+      const failure = Array.isArray(failureRows)
+        ? failureRows[0]
+        : failureRows;
+
+      if (Number(failure?.pin_attempts || 0) >= 4) {
+        return res.status(423).json({
+          error: 'Four incorrect PIN attempts. Your PIN is locked. Reset it using your account password.',
+          lockedUntil: failure?.pin_locked_until || null
+        });
+      }
+
+      return res.status(401).json({
+        error: `Incorrect PIN. ${4 - Number(failure?.pin_attempts || 0)} attempt(s) remaining.`
+      });
+    }
+
+    await admin.rpc('clear_pin_failures', {
+      p_user_id: req.user.id
+    });
+
+    const { data: profile, error: profileError } = await admin
+      .from('profiles')
+      .select('full_name')
+      .eq('id', req.user.id)
+      .maybeSingle();
+
+    if (profileError || !profile?.full_name?.trim()) {
+      return res.status(400).json({
+        error: 'Add your full legal name in My profile before withdrawing.'
+      });
+    }
+
+    // Create Paystack M-PESA transfer recipient.
+    const recipientPhone = '0' + phone.slice(4);
+
+    const recipientCall = await paystackRequest('/transferrecipient', {
+      type: 'mobile_money',
+      name: profile.full_name.trim(),
+      account_number: recipientPhone,
+      bank_code: 'MPESA',
+      currency: 'KES'
+    });
+
+    if (
+      !recipientCall.response.ok ||
+      !recipientCall.result.status ||
+      !recipientCall.result.data?.recipient_code
+    ) {
+      console.error('Recipient creation failed:', recipientCall.result);
+      return res.status(400).json({
+        error: recipientCall.result.message ||
+          'Paystack could not register this M-PESA recipient.'
+      });
+    }
+
+    const recipientCode = recipientCall.result.data.recipient_code;
+    const reference = 'zp-' + crypto.randomUUID();
+
+    // Reserve wallet funds before sending the transfer.
+    const { error: reserveError } = await admin.rpc(
+      'reserve_wallet_withdrawal',
+      {
+        p_user_id: req.user.id,
+        p_amount: amount,
+        p_phone: phone,
+        p_reference: reference
+      }
+    );
+
+    if (reserveError) {
+      console.error('Withdrawal reservation failed:', reserveError.message);
+      return res.status(400).json({
+        error: reserveError.message || 'Insufficient available wallet balance.'
+      });
+    }
+
+    reservedReference = reference;
+
+    const { error: recipientUpdateError } = await admin
+      .from('withdrawal_requests')
+      .update({ recipient_code: recipientCode })
+      .eq('reference', reference);
+
+    if (recipientUpdateError) {
+      console.error('Recipient code save failed:', recipientUpdateError.message);
+      await admin.rpc('settle_wallet_withdrawal', {
+        p_reference: reference,
+        p_outcome: 'failed',
+        p_transfer_code: null,
+        p_failure_reason: 'Could not save payout recipient.'
+      });
+
+      return res.status(500).json({
+        error: 'Could not prepare the withdrawal. Reserved funds have been released.'
+      });
+    }
+
+    let transferCall;
+
+    try {
+      transferCall = await paystackRequest('/transfer', {
+        source: 'balance',
+        amount: amount * 100,
+        currency: 'KES',
+        reference,
+        recipient: recipientCode,
+        reason: 'ZawadiPay wallet withdrawal'
+      });
+    } catch (networkError) {
+      // The request may have reached Paystack. Do not refund automatically.
+      await admin
+        .from('withdrawal_requests')
+        .update({
+          status: 'review',
+          failure_reason: 'Transfer request outcome is uncertain; manual verification required.'
+        })
+        .eq('reference', reference);
+
+      return res.status(202).json({
+        status: 'review',
+        reference,
+        message: 'Your withdrawal is being checked. The reserved amount has not been released.'
+      });
+    }
+
+    if (!transferCall.response.ok || !transferCall.result.status) {
+      // Explicit Paystack rejection: release the reservation.
+      await admin.rpc('settle_wallet_withdrawal', {
+        p_reference: reference,
+        p_outcome: 'failed',
+        p_transfer_code: null,
+        p_failure_reason: transferCall.result.message || 'Paystack rejected the transfer.'
+      });
+
+      return res.status(400).json({
+        error: transferCall.result.message ||
+          'Paystack rejected the withdrawal. Your wallet funds have been released.'
+      });
+    }
+
+    const transfer = transferCall.result.data || {};
+
+    // A queued/pending response is not proof of a completed payout.
+    await admin
+      .from('withdrawal_requests')
+      .update({
+        status: 'processing',
+        transfer_code: transfer.transfer_code || null
+      })
+      .eq('reference', reference);
+
+    return res.status(202).json({
+      status: 'processing',
+      reference,
+      message: 'Withdrawal submitted to Paystack. It will update when the payout is confirmed.'
+    });
+
+  } catch (error) {
+    console.error('Withdrawal error:', error);
+
+    // If funds were reserved and the outcome is uncertain, keep them reserved.
+    if (reservedReference) {
+      await admin
+        .from('withdrawal_requests')
+        .update({
+          status: 'review',
+          failure_reason: 'Unexpected server error; verify transfer status before releasing funds.'
+        })
+        .eq('reference', reservedReference);
+    }
+
     res.status(500).json({
-      error: 'Could not verify payment.'
+      error: reservedReference
+        ? 'Withdrawal is under review. Your reserved funds have not been released.'
+        : 'Could not process withdrawal.'
     });
   }
+});
+
+app.get('/api/withdrawals/:reference', auth, async (req, res) => {
+  if (!admin) {
+    return res.status(503).json({ error: 'Withdrawal service unavailable.' });
+  }
+
+  const { data, error } = await admin
+    .from('withdrawal_requests')
+    .select('reference,amount_kes,phone,status,failure_reason,created_at,updated_at')
+    .eq('reference', req.params.reference)
+    .eq('user_id', req.user.id)
+    .maybeSingle();
+
+  if (error || !data) {
+    return res.status(404).json({ error: 'Withdrawal not found.' });
+  }
+
+  res.json({ withdrawal: data });
 });
 
 // =====================================
@@ -609,10 +1030,7 @@ app.get('/api/paystack/deposit/:reference', auth, async (req, res) => {
 // =====================================
 
 app.get('/api/referrals', auth, async (req, res) => {
-  const {
-    data: profile,
-    error
-  } = await req.sb
+  const { data: profile, error } = await req.sb
     .from('profiles')
     .select('referral_code')
     .eq('id', req.user.id)
@@ -622,10 +1040,7 @@ app.get('/api/referrals', auth, async (req, res) => {
     return res.status(500).json({ error: error.message });
   }
 
-  const {
-    data: rows,
-    error: refError
-  } = await req.sb
+  const { data: rows, error: refError } = await req.sb
     .from('referrals')
     .select('status,reward_kes')
     .eq('referrer_id', req.user.id);
@@ -653,9 +1068,7 @@ app.get('/api/referrals', auth, async (req, res) => {
 // =====================================
 
 app.use('/api/*', (_req, res) => {
-  res.status(404).json({
-    error: 'API route not found.'
-  });
+  res.status(404).json({ error: 'API route not found.' });
 });
 
 // =====================================
@@ -670,10 +1083,6 @@ app.use(express.static(dist));
 app.get('*', (_req, res) => {
   res.sendFile(path.join(dist, 'index.html'));
 });
-
-// =====================================
-// START SERVER
-// =====================================
 
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`ZawadiPay running on port ${PORT}`);
