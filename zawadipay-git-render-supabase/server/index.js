@@ -468,6 +468,7 @@ function supportChatRateLimit(userId) {
   return true;
 }
 
+// Send a message to the ZawadiPay AI assistant.
 app.post('/api/support/chat', auth, async (req, res) => {
   try {
     if (!admin) {
@@ -709,6 +710,159 @@ Important security rules:
 
     return res.status(500).json({
       error: 'Could not process your support message.'
+    });
+  }
+});
+
+// =====================================
+// SUPPORT TICKETS AND CONVERSATION HISTORY
+// =====================================
+
+// Get all support conversations belonging to the signed-in user.
+app.get('/api/support/tickets', auth, async (req, res) => {
+  try {
+    if (!requireAdmin(res)) return;
+
+    const { data, error } = await admin
+      .from('support_tickets')
+      .select('id,subject,category,status,created_at,updated_at')
+      .eq('user_id', req.user.id)
+      .order('updated_at', { ascending: false })
+      .limit(50);
+
+    if (error) {
+      console.error('Support tickets load error:', error.message);
+
+      return res.status(500).json({
+        error: 'Could not load your support conversations.'
+      });
+    }
+
+    return res.json({ tickets: data || [] });
+
+  } catch (error) {
+    console.error('Support tickets server error:', error);
+
+    return res.status(500).json({
+      error: 'Could not load your support conversations.'
+    });
+  }
+});
+
+// Get one support conversation and its messages.
+app.get('/api/support/tickets/:id', auth, async (req, res) => {
+  try {
+    if (!requireAdmin(res)) return;
+
+    const { data: ticket, error: ticketError } = await admin
+      .from('support_tickets')
+      .select('id,subject,category,status,created_at,updated_at')
+      .eq('id', req.params.id)
+      .eq('user_id', req.user.id)
+      .maybeSingle();
+
+    if (ticketError) {
+      console.error('Support ticket lookup error:', ticketError.message);
+
+      return res.status(500).json({
+        error: 'Could not load this support conversation.'
+      });
+    }
+
+    if (!ticket) {
+      return res.status(404).json({
+        error: 'Support conversation not found.'
+      });
+    }
+
+    const { data: messages, error: messagesError } = await admin
+      .from('support_messages')
+      .select('id,sender_type,message,created_at')
+      .eq('ticket_id', ticket.id)
+      .order('created_at', { ascending: true })
+      .limit(200);
+
+    if (messagesError) {
+      console.error('Support messages lookup error:', messagesError.message);
+
+      return res.status(500).json({
+        error: 'Could not load support messages.'
+      });
+    }
+
+    return res.json({
+      ticket,
+      messages: messages || []
+    });
+
+  } catch (error) {
+    console.error('Support ticket detail error:', error);
+
+    return res.status(500).json({
+      error: 'Could not load this support conversation.'
+    });
+  }
+});
+
+// Request human follow-up for a support conversation.
+app.post('/api/support/tickets/:id/escalate', auth, async (req, res) => {
+  try {
+    if (!requireAdmin(res)) return;
+
+    const { data: ticket, error: lookupError } = await admin
+      .from('support_tickets')
+      .select('id,status')
+      .eq('id', req.params.id)
+      .eq('user_id', req.user.id)
+      .maybeSingle();
+
+    if (lookupError) {
+      console.error('Support escalation lookup error:', lookupError.message);
+
+      return res.status(500).json({
+        error: 'Could not find this support conversation.'
+      });
+    }
+
+    if (!ticket) {
+      return res.status(404).json({
+        error: 'Support conversation not found.'
+      });
+    }
+
+    if (ticket.status === 'resolved') {
+      return res.status(400).json({
+        error: 'This support conversation has already been resolved.'
+      });
+    }
+
+    const { error: updateError } = await admin
+      .from('support_tickets')
+      .update({
+        status: 'pending',
+        updated_at: new Date().toISOString()
+      })
+      .eq('id', ticket.id)
+      .eq('user_id', req.user.id);
+
+    if (updateError) {
+      console.error('Support escalation update error:', updateError.message);
+
+      return res.status(500).json({
+        error: 'Could not request human follow-up.'
+      });
+    }
+
+    return res.json({
+      success: true,
+      message: 'Your conversation has been marked for human follow-up.'
+    });
+
+  } catch (error) {
+    console.error('Support escalation server error:', error);
+
+    return res.status(500).json({
+      error: 'Could not request human follow-up.'
     });
   }
 });
