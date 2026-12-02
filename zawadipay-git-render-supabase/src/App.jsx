@@ -5,7 +5,9 @@ import {
   Wallet, Home, ArrowDownToLine, ArrowUpFromLine, Gift,
   History, UserRound, LogOut, Eye, EyeOff, Plus,
   Smartphone, CreditCard, FileText, Send, ChevronRight,
-  Menu, X, Bell, ShieldCheck, Copy, Share2
+  Menu, X, Bell, ShieldCheck, Copy, Share2,
+  MessageCircle, LifeBuoy, Headphones, Bot, User,
+  RefreshCw, ChevronDown
 } from 'lucide-react';
 
 const supabase = createClient(
@@ -27,7 +29,43 @@ const nav = [
   ['Withdraw', ArrowUpFromLine],
   ['Referrals', Gift],
   ['Transactions', History],
-  ['My profile', UserRound]
+  ['My profile', UserRound],
+  ['Support', LifeBuoy]
+];
+
+const faqs = [
+  {
+    question: 'How do I deposit money?',
+    answer: 'Open Deposit, enter an amount of at least KSh 50 and your M-PESA phone number, then request payment. Check your phone for the M-PESA prompt and authorize it. You can then check the payment status in ZawadiPay.'
+  },
+  {
+    question: 'How do I withdraw money?',
+    answer: 'Open Withdraw, enter the amount and M-PESA number, then enter your transaction PIN. Your withdrawal is submitted for processing. You can check its status using the withdrawal reference. Withdrawal eligibility requirements may also apply.'
+  },
+  {
+    question: 'How do I send money to another ZawadiPay user?',
+    answer: 'Open Send money or Pay wallet. Enter the recipient’s registered ZawadiPay phone number, the amount and your transaction PIN. Check the phone number carefully before confirming.'
+  },
+  {
+    question: 'How do I create my transaction PIN?',
+    answer: 'After signing in, use the Create your PIN section. Enter a four-digit PIN and confirm it. You will need this PIN when sending money or withdrawing.'
+  },
+  {
+    question: 'What happens if I forget my PIN?',
+    answer: 'Go to Withdraw and choose the PIN reset option. You must verify your account using your ZawadiPay account password before creating a new PIN.'
+  },
+  {
+    question: 'Why is my deposit still pending?',
+    answer: 'Check whether you received an M-PESA payment prompt and completed the payment. Then return to Deposit and select Check payment status. If the payment was deducted but your wallet was not credited, contact human support and provide the transaction reference. Never share your M-PESA PIN or account password.'
+  },
+  {
+    question: 'How do referral rewards work?',
+    answer: 'Open Referrals to see your referral code and link. The referral page displays the current reward information and your referral progress. Contact support if a referral is missing.'
+  },
+  {
+    question: 'Can the AI support assistant change my wallet balance?',
+    answer: 'No. The AI assistant can explain how ZawadiPay works, but it cannot access or change your wallet balance, approve payments, process withdrawals or edit transactions.'
+  }
 ];
 
 export default function App() {
@@ -84,17 +122,25 @@ export default function App() {
   const [depositPhone, setDepositPhone] = useState('');
   const [depositReference, setDepositReference] = useState('');
 
-  // Wallet-to-wallet transfer fields
   const [transferPhone, setTransferPhone] = useState('');
   const [transferAmount, setTransferAmount] = useState('');
   const [transferPin, setTransferPin] = useState('');
   const [transferResult, setTransferResult] = useState(null);
 
-  // Lipa na M-PESA fields
   const [merchantType, setMerchantType] = useState('Paybill');
   const [merchantNumber, setMerchantNumber] = useState('');
   const [accountNumber, setAccountNumber] = useState('');
   const [merchantAmount, setMerchantAmount] = useState('');
+
+  // SUPPORT HUB STATE
+  const [supportTickets, setSupportTickets] = useState([]);
+  const [activeTicket, setActiveTicket] = useState(null);
+  const [supportMessages, setSupportMessages] = useState([]);
+  const [supportInput, setSupportInput] = useState('');
+  const [supportLoading, setSupportLoading] = useState(false);
+  const [supportLoadingHistory, setSupportLoadingHistory] = useState(false);
+  const [supportError, setSupportError] = useState('');
+  const [showFaq, setShowFaq] = useState(true);
 
   const [show, setShow] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -177,12 +223,161 @@ export default function App() {
     }
   }
 
+  // =====================================
+  // SUPPORT HUB FUNCTIONS
+  // =====================================
+
+  async function loadSupportTickets() {
+    setSupportLoadingHistory(true);
+    setSupportError('');
+
+    try {
+      const result = await api('/support/tickets');
+      setSupportTickets(result.tickets || []);
+    } catch (error) {
+      setSupportError(error.message);
+    } finally {
+      setSupportLoadingHistory(false);
+    }
+  }
+
+  async function openSupportTicket(ticketId) {
+    setSupportLoadingHistory(true);
+    setSupportError('');
+
+    try {
+      const result = await api(
+        '/support/tickets/' + encodeURIComponent(ticketId)
+      );
+
+      setActiveTicket(result.ticket);
+      setSupportMessages(result.messages || []);
+      setSupportInput('');
+    } catch (error) {
+      setSupportError(error.message);
+    } finally {
+      setSupportLoadingHistory(false);
+    }
+  }
+
+  function startNewSupportChat() {
+    setActiveTicket(null);
+    setSupportMessages([]);
+    setSupportInput('');
+    setSupportError('');
+  }
+
+  async function sendSupportMessage(e) {
+    e.preventDefault();
+
+    const message = supportInput.trim();
+
+    if (!message || supportLoading) return;
+
+    if (message.length > 2000) {
+      setSupportError('Your message must be 2,000 characters or less.');
+      return;
+    }
+
+    setSupportLoading(true);
+    setSupportError('');
+    setSupportInput('');
+
+    // Display the user's message immediately.
+    const temporaryMessage = {
+      id: 'temporary-' + Date.now(),
+      sender_type: 'user',
+      message,
+      created_at: new Date().toISOString()
+    };
+
+    setSupportMessages(previous => [
+      ...previous,
+      temporaryMessage
+    ]);
+
+    try {
+      const result = await api('/support/chat', {
+        method: 'POST',
+        body: JSON.stringify({
+          message,
+          ticketId: activeTicket?.id || null
+        })
+      });
+
+      // Load the saved conversation from the backend.
+      const history = await api(
+        '/support/tickets/' + encodeURIComponent(result.ticketId)
+      );
+
+      setActiveTicket(history.ticket);
+      setSupportMessages(history.messages || []);
+
+      await loadSupportTickets();
+
+    } catch (error) {
+      setSupportError(error.message);
+
+      // Remove the temporary message if it was not saved successfully.
+      setSupportMessages(previous =>
+        previous.filter(item => item.id !== temporaryMessage.id)
+      );
+
+      setSupportInput(message);
+
+    } finally {
+      setSupportLoading(false);
+    }
+  }
+
+  async function requestHumanSupport() {
+    if (!activeTicket?.id) {
+      setSupportError('Send a message first to create a support conversation.');
+      return;
+    }
+
+    if (activeTicket.status === 'resolved') {
+      setSupportError('This conversation is already resolved. Start a new one.');
+      return;
+    }
+
+    setSupportLoading(true);
+    setSupportError('');
+
+    try {
+      const result = await api(
+        '/support/tickets/' +
+        encodeURIComponent(activeTicket.id) +
+        '/escalate',
+        { method: 'POST' }
+      );
+
+      setActiveTicket(previous => ({
+        ...previous,
+        status: 'pending'
+      }));
+
+      await loadSupportTickets();
+
+      setSupportError(result.message || 'Human support has been requested.');
+
+    } catch (error) {
+      setSupportError(error.message);
+    } finally {
+      setSupportLoading(false);
+    }
+  }
+
   function goTo(target) {
     setPage(target);
     setMenu(false);
     setNotice('');
     setTransferResult(null);
     setTransferPin('');
+
+    if (target === 'Support') {
+      loadSupportTickets();
+    }
   }
 
   // SIGN IN / SIGN UP
@@ -221,7 +416,6 @@ export default function App() {
 
     } catch (error) {
       setNotice(error.message);
-
     } finally {
       setBusy(false);
     }
@@ -261,7 +455,6 @@ export default function App() {
 
     } catch (error) {
       setNotice(error.message);
-
     } finally {
       setBusy(false);
     }
@@ -309,7 +502,6 @@ export default function App() {
 
     } catch (error) {
       setNotice(error.message);
-
     } finally {
       setBusy(false);
     }
@@ -336,7 +528,7 @@ export default function App() {
 
     const shareData = {
       title: 'Join ZawadiPay',
-      text: 'Join ZawadiPay using my referral link. You can earn rewards when you qualify!',
+      text: 'Join ZawadiPay using my referral link.',
       url: referralLink
     };
 
@@ -365,10 +557,8 @@ export default function App() {
       });
 
       setNotice('Profile saved.');
-
     } catch (error) {
       setNotice(error.message);
-
     } finally {
       setBusy(false);
     }
@@ -420,10 +610,8 @@ export default function App() {
         result.message ||
         'Payment request sent. Check your phone for the M-PESA prompt.'
       );
-
     } catch (error) {
       setNotice(error.message);
-
     } finally {
       setBusy(false);
     }
@@ -448,23 +636,19 @@ export default function App() {
         setDepositReference('');
         setAmount('');
         await loadData();
-
       } else if (
         result.status === 'failed' ||
         result.status === 'abandoned'
       ) {
         setNotice('Payment failed or expired. You can start a new deposit.');
         setDepositReference('');
-
       } else {
         setNotice(
           'Payment is still pending. Check your M-PESA phone and try again.'
         );
       }
-
     } catch (error) {
       setNotice(error.message);
-
     } finally {
       setBusy(false);
     }
@@ -513,14 +697,12 @@ export default function App() {
       setAmount('');
 
       setNotice(result.message || 'Withdrawal submitted.');
-
       await loadData();
 
     } catch (error) {
       setNotice(error.message);
       setPin('');
       await loadData();
-
     } finally {
       setBusy(false);
     }
@@ -556,17 +738,14 @@ export default function App() {
       }
 
       await loadData();
-
     } catch (error) {
       setNotice(error.message);
-
     } finally {
       setBusy(false);
     }
   }
 
   // PAY WALLET / SEND MONEY
-  // Both actions send to a phone number registered with ZawadiPay.
   async function requestWalletTransfer(e) {
     e.preventDefault();
 
@@ -627,20 +806,17 @@ export default function App() {
       setTransferPin('');
 
       await loadData();
-
       setNotice(result.message || 'Money sent successfully.');
 
     } catch (error) {
       setNotice(error.message);
       setTransferPin('');
       await loadData();
-
     } finally {
       setBusy(false);
     }
   }
 
-  // RESET TRANSFER FORM
   function resetTransfer() {
     setTransferPhone('');
     setTransferAmount('');
@@ -685,6 +861,9 @@ export default function App() {
   async function signout() {
     await supabase.auth.signOut();
     setSession(null);
+    setActiveTicket(null);
+    setSupportMessages([]);
+    setSupportTickets([]);
   }
 
   // AUTHENTICATION SCREEN
@@ -939,7 +1118,8 @@ export default function App() {
                     [Send, 'Send money', 'Send money'],
                     [Gift, 'Referrals', 'Referrals'],
                     [FileText, 'Statement', 'Transactions'],
-                    [History, 'Transactions', 'Transactions']
+                    [History, 'Transactions', 'Transactions'],
+                    [LifeBuoy, 'Support', 'Support']
                   ].map(([Icon, name, target]) => (
                     <button onClick={() => goTo(target)} key={name}>
                       <span><Icon /></span>
@@ -1343,7 +1523,7 @@ export default function App() {
                     required
                     value={transferPin}
                     onChange={e =>
-                      setTransferPin(e.target.value.replace(/\D/g, '').slice(0, 4))
+                      setTransferPin( e.target.value.replace(/\D/g, '').slice(0, 4))
                     }
                     placeholder="Enter your 4-digit PIN"
                     disabled={busy}
@@ -1679,6 +1859,318 @@ export default function App() {
                 <p className="muted">No transactions yet.</p>
               )}
             </section>
+          )}
+
+          {/* =====================================
+              SUPPORT HUB
+          ===================================== */}
+          {page === 'Support' && (
+            <div className="support-hub">
+
+              <section className="panel">
+                <div className="head">
+                  <div>
+                    <h2>
+                      <LifeBuoy size={21} style={{ verticalAlign: 'middle' }} />
+                      {' '}ZawadiPay Support
+                    </h2>
+
+                    <p className="muted">
+                      Get help with your wallet, payments and account.
+                    </p>
+                  </div>
+
+                  <button
+                    className="secondary"
+                    onClick={startNewSupportChat}
+                    type="button"
+                  >
+                    <Plus size={16} /> New chat
+                  </button>
+                </div>
+
+                <div className="notice">
+                  <Bot size={18} style={{ verticalAlign: 'middle' }} />
+                  {' '}You are chatting with ZawadiPay AI Support. It can answer
+                  general questions but cannot access your account or process
+                  transactions.
+                </div>
+
+                {supportError && (
+                  <div className="notice">
+                    {supportError}
+                    <button
+                      type="button"
+                      onClick={() => setSupportError('')}
+                    >
+                      ×
+                    </button>
+                  </div>
+                )}
+
+                <div className="support-chat">
+                  <div className="support-chat-heading">
+                    <div>
+                      <b>
+                        {activeTicket
+                          ? activeTicket.subject
+                          : 'How can we help you today?'}
+                      </b>
+                      <small className="muted">
+                        {activeTicket
+                          ? `Ticket ${activeTicket.id.slice(0, 8)} · ${activeTicket.status}`
+                          : 'Start a new support conversation'}
+                      </small>
+                    </div>
+
+                    {activeTicket && (
+                      <span className="tag">
+                        {activeTicket.status}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="support-messages">
+                    {!supportMessages.length && (
+                      <div className="support-empty">
+                        <Bot size={34} />
+                        <h3>Welcome to ZawadiPay Support</h3>
+                        <p className="muted">
+                          Ask me about deposits, withdrawals, wallet transfers,
+                          PIN security or referrals.
+                        </p>
+                      </div>
+                    )}
+
+                    {supportMessages.map((item, index) => {
+                      const isUser = item.sender_type === 'user';
+
+                      return (
+                        <div
+                          className={
+                            'support-message-row ' +
+                            (isUser ? 'support-user-row' : 'support-ai-row')
+                          }
+                          key={item.id || index}
+                        >
+                          <span className="support-avatar">
+                            {isUser ? <User size={17} /> : <Bot size={17} />}
+                          </span>
+
+                          <div className="support-message">
+                            <small>
+                              {isUser
+                                ? 'You'
+                                : item.sender_type === 'agent'
+                                  ? 'Support agent'
+                                  : 'ZawadiPay AI'}
+                            </small>
+
+                            <p>{item.message}</p>
+
+                            <time>
+                              {item.created_at
+                                ? new Date(item.created_at).toLocaleString()
+                                : ''}
+                            </time>
+                          </div>
+                        </div>
+                      );
+                    })}
+
+                    {supportLoading && (
+                      <div className="support-typing muted">
+                        <Bot size={17} />
+                        ZawadiPay AI is replying…
+                      </div>
+                    )}
+                  </div>
+
+                  {activeTicket?.status === 'resolved' ? (
+                    <div className="notice">
+                      This conversation has been resolved.
+                      <button
+                        className="primary full"
+                        type="button"
+                        onClick={startNewSupportChat}
+                      >
+                        Start a new conversation
+                      </button>
+                    </div>
+                  ) : (
+                    <form
+                      className="support-input-area"
+                      onSubmit={sendSupportMessage}
+                    >
+                      <textarea
+                        rows="2"
+                        maxLength="2000"
+                        value={supportInput}
+                        onChange={e => setSupportInput(e.target.value)}
+                        placeholder="Type your support question here…"
+                        disabled={supportLoading}
+                        required
+                      />
+
+                      <button
+                        className="primary"
+                        type="submit"
+                        disabled={supportLoading || !supportInput.trim()}
+                      >
+                        <Send size={17} />
+                        {supportLoading ? 'Sending…' : 'Send'}
+                      </button>
+
+                      <small className="muted">
+                        {supportInput.length}/2000 characters
+                      </small>
+                    </form>
+                  )}
+                </div>
+
+                {activeTicket && activeTicket.status !== 'resolved' && (
+                  <div className="support-escalation">
+                    <div>
+                      <b>Need a human support representative?</b>
+                      <p className="muted">
+                        Request human assistance for an account or payment issue
+                        that the AI cannot resolve.
+                      </p>
+                    </div>
+
+                    <button
+                      className="secondary full"
+                      type="button"
+                      onClick={requestHumanSupport}
+                      disabled={
+                        supportLoading ||
+                        activeTicket.status === 'pending'
+                      }
+                    >
+                      <Headphones size={17} />
+                      {activeTicket.status === 'pending'
+                        ? 'Human support requested'
+                        : 'Request human support'}
+                    </button>
+                  </div>
+                )}
+              </section>
+
+              {/* FAQ SECTION */}
+              <section className="panel">
+                <button
+                  className="support-section-toggle"
+                  type="button"
+                  onClick={() => setShowFaq(!showFaq)}
+                >
+                  <span>
+                    <FileText size={19} />
+                    Frequently asked questions
+                  </span>
+                  <ChevronDown
+                    size={18}
+                    style={{
+                      transform: showFaq ? 'rotate(180deg)' : 'rotate(0deg)'
+                    }}
+                  />
+                </button>
+
+                {showFaq && (
+                  <div className="support-faq-list">
+                    {faqs.map((faq, index) => (
+                      <details key={index} className="support-faq">
+                        <summary>{faq.question}</summary>
+                        <p>{faq.answer}</p>
+                        <button
+                          type="button"
+                          className="link"
+                          onClick={() => {
+                            setSupportInput(faq.question);
+                            setSupportError('');
+                          }}
+                        >
+                          Ask AI about this
+                        </button>
+                      </details>
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              {/* SUPPORT HISTORY */}
+              <section className="panel">
+                <div className="head">
+                  <div>
+                    <h2>My support conversations</h2>
+                    <p className="muted">
+                      View your previous support chats and their status.
+                    </p>
+                  </div>
+
+                  <button
+                    className="secondary"
+                    type="button"
+                    onClick={loadSupportTickets}
+                    disabled={supportLoadingHistory}
+                  >
+                    <RefreshCw size={16} />
+                  </button>
+                </div>
+
+                {supportLoadingHistory ? (
+                  <p className="muted">Loading support history…</p>
+                ) : supportTickets.length ? (
+                  supportTickets.map(ticket => (
+                    <button
+                      type="button"
+                      className={
+                        'support-ticket ' +
+                        (activeTicket?.id === ticket.id ? 'selected' : '')
+                      }
+                      key={ticket.id}
+                      onClick={() => openSupportTicket(ticket.id)}
+                    >
+                      <span className="support-ticket-icon">
+                        <MessageCircle size={18} />
+                      </span>
+
+                      <span className="support-ticket-details">
+                        <b>{ticket.subject || 'Support conversation'}</b>
+                        <small>
+                          {new Date(ticket.updated_at).toLocaleString()}
+                        </small>
+                      </span>
+
+                      <span className="support-ticket-status">
+                        {ticket.status}
+                      </span>
+
+                      <ChevronRight size={17} />
+                    </button>
+                  ))
+                ) : (
+                  <p className="muted">
+                    You have no previous support conversations.
+                    Start a chat above whenever you need help.
+                  </p>
+                )}
+              </section>
+
+              {/* SECURITY REMINDER */}
+              <section className="panel">
+                <h3>
+                  <ShieldCheck size={19} style={{ verticalAlign: 'middle' }} />
+                  {' '}Your security matters
+                </h3>
+
+                <p className="muted">
+                  ZawadiPay support will never ask you to disclose your
+                  transaction PIN, M-PESA PIN, OTP, account password or API key.
+                  Never send these details in the chat.
+                </p>
+              </section>
+
+            </div>
           )}
 
           <footer>
